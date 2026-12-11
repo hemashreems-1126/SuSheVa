@@ -184,6 +184,7 @@ class _Budget:
         self.day = datetime.date.today()
         self.used = 0
         self.cooldown_until = 0.0
+        self.window: list = []
 
     def check(self) -> Optional[str]:
         with self.lock:
@@ -200,6 +201,22 @@ class _Budget:
     def spend(self, tokens: int) -> None:
         with self.lock:
             self.used += tokens
+            self.window.append((time.time(), tokens))
+
+    def pace(self) -> None:
+        """Wait (up to 60s) if the last minute's tokens are close to the provider's per-minute limit."""
+        limit = settings.LLM_TOKENS_PER_MINUTE
+        if not limit:
+            return
+        for _ in range(60):
+            with self.lock:
+                now = time.time()
+                self.window = [(t, n) for t, n in self.window if now - t < 60]
+                used = sum(n for _, n in self.window)
+                wait = (self.window[0][0] + 60 - now) if (used >= limit * 0.75 and self.window) else 0
+            if wait <= 0:
+                return
+            time.sleep(min(wait, 5))
 
     def rate_limited(self, seconds: Optional[float] = None) -> None:
         with self.lock:
@@ -267,6 +284,7 @@ class LLMClient:
         if self.model.startswith("openai/gpt-oss"):
             # Reasoning models: keep the hidden reasoning short and out of the answer.
             payload = {**payload, "reasoning_effort": "low", "include_reasoning": False}
+        budget.pace()
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
@@ -276,7 +294,14 @@ class LLMClient:
                 r = httpx.post(f"{self.base_url}/chat/completions", json=payload, headers=headers,
                                timeout=settings.LLM_TIMEOUT_S)
                 if r.status_code == 429:
-                    budget.rate_limited()
+                    try:
+                        retry_after = float(r.headers.get("retry-after") or 0)
+                    except ValueError:
+                        retry_after = 0.0
+                    if 0 < retry_after <= 30 and attempt < settings.LLM_MAX_RETRIES:
+                        time.sleep(retry_after + 0.5)  # per-minute limit: wait as long as the provider asks
+                        continue
+                    budget.rate_limited(min(max(retry_after, 20.0), float(settings.LLM_COOLDOWN_S)))
                     raise LLMUnavailable("HTTP 429 rate limited")
                 if r.status_code >= 500:
                     raise LLMUnavailable(f"HTTP {r.status_code}")

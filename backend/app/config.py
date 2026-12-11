@@ -29,7 +29,9 @@ class Settings(BaseSettings):
     # Stop calling the LLM for the rest of the day after this many tokens (0 = no limit). Groq's free
     # tier has daily token limits; after the budget the fallback is used.
     LLM_DAILY_TOKEN_BUDGET: int = 90000
-    LLM_COOLDOWN_S: int = 300                  # pause after an HTTP 429 (rate limit)
+    LLM_COOLDOWN_S: int = 120                  # longest pause after an HTTP 429 (rate limit)
+    # Pace calls under the provider's tokens-per-minute limit (Groq free tier: about 8k/min for gpt-oss-120b).
+    LLM_TOKENS_PER_MINUTE: int = 8000
     # Legacy names (still honoured)
     GROQ_API_KEY: Optional[str] = None
     GROQ_MODEL: str = "openai/gpt-oss-120b"  # llama-3.3-70b-versatile was retired on 16 Aug 2026

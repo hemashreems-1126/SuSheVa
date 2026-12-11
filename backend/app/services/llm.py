@@ -336,7 +336,7 @@ class GroqLLMService:
                         "counterparties) exactly as they appear; do not invent any. Say needs_more_evidence=true "
                         "only if a specific, obtainable piece of evidence would change the conclusion. You do NOT "
                         "decide whether to file an STR; a separate rule-based agent does that."),
-                user=("Evidence gathered by the sub-agents:\n" + fence(_trim(assembled_case))
+                user=("Evidence gathered by the sub-agents (summary):\n" + fence(_compact_evidence(assembled_case))
                       + "\nHypotheses:\n" + fence(hypotheses)
                       + f"\nInvestigation iteration: {iteration_count}"
                       + '\nReturn JSON: {"synthesis_summary": str, "evaluated_hypotheses": [{"hypothesis_id": str, '
@@ -502,6 +502,35 @@ class GroqLLMService:
                 pass
 
         return {"claims": base_claims, "modus_operandi": modus, "drafted_by": "deterministic-template"}
+
+
+_BULKY_KEYS = {"nodes", "edges", "transactions", "raw_transactions", "ledger", "chronological_flow", "paths",
+               "transaction_history", "counterparties", "records", "rows", "timeline"}
+
+
+def _compact_evidence(case: Dict[str, Any]) -> Any:
+    """A small summary of the evidence for the reasoning prompt: scalar findings and short lists only.
+    Keeps the prompt within free-tier per-minute token limits (about 1-2k tokens instead of 6k+)."""
+    def walk(obj: Any, depth: int = 0) -> Any:
+        if isinstance(obj, dict):
+            out = {}
+            for k, v in obj.items():
+                if k in _BULKY_KEYS:
+                    if isinstance(v, (list, dict)):
+                        out[f"{k}_count"] = len(v)
+                    continue
+                if depth >= 3 and isinstance(v, (dict, list)):
+                    continue
+                out[k] = walk(v, depth + 1)
+            return out
+        if isinstance(obj, list):
+            return [walk(v, depth + 1) for v in obj[:5]]
+        if isinstance(obj, str) and len(obj) > 200:
+            return obj[:200] + "…"
+        if isinstance(obj, float):
+            return round(obj, 3)
+        return obj
+    return walk(case)
 
 
 def _trim(obj: Any, max_list: int = 25, max_str: int = 600) -> Any:
