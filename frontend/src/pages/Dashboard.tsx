@@ -1,438 +1,225 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { RefreshCw, ArrowRight } from 'lucide-react';
-import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from 'recharts';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { ArrowRight, Bot, Gauge, ShieldAlert, Sparkles, UserCheck } from 'lucide-react';
+import { Bar, BarChart, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { apiClient } from '../api/client';
-import { AlertStatsSummary, InvestigationCaseSummary, EvaluationMetric, Alert } from '../types';
-import { FilingBadge } from '../components/FilingBadge';
-import { alertTypeLabel, byReviewOrder, REVIEW_LABEL } from '../labels';
+import { getDemoSession } from '../auth/demoAuth';
+import { alertTypeLabel } from '../labels';
+import { InvestigationCaseSummary } from '../types';
+import { FileByChip, Kpi, PageHeader, RecommendationChip, SectionTitle, SkeletonRows } from '../components/ui';
 
-const SEVERITY_ORDER = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'] as const;
-const SEVERITY_META: Record<string, { label: string; fillClass: string; swatchClass: string }> = {
-  CRITICAL: { label: 'Critical', fillClass: 'bg-black', swatchClass: 'bg-black border-2 border-black' },
-  HIGH: {
-    label: 'High',
-    fillClass: 'bw-hatch-dense border-l-2 border-black',
-    swatchClass: 'bw-hatch-dense border-2 border-black',
-  },
-  MEDIUM: {
-    label: 'Medium',
-    fillClass: 'bw-dots border-l-2 border-black',
-    swatchClass: 'bw-dots border-2 border-black',
-  },
-  LOW: {
-    label: 'Low',
-    fillClass: 'bg-white border-l-2 border-black',
-    swatchClass: 'bg-white border-2 border-black',
-  },
+const PATTERN_ORDER = ['STRUCTURING', 'VELOCITY_ABUSE', 'LAYERING', 'FAN_IN_AGGREGATION', 'FAN_OUT_DISPERSION', 'CYCLE_TOPOLOGY', 'UPI_MULE_CHAIN', 'MULE_ACCOUNT', 'ISOLATION_FOREST'];
+
+const greeting = () => {
+  const h = new Date().getHours();
+  return h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
 };
 
 export const Dashboard: React.FC = () => {
   const navigate = useNavigate();
-  const [stats, setStats] = useState<AlertStatsSummary | null>(null);
-  const [cases, setCases] = useState<InvestigationCaseSummary[]>([]);
-  const [evaluation, setEvaluation] = useState<EvaluationMetric | null>(null);
-  const [priorityAlerts, setPriorityAlerts] = useState<Alert[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [statsData, casesData, alertData] = await Promise.all([
-        apiClient.getAlertStats(),
-        apiClient.getInvestigations({ limit: 50 }),
-        apiClient.getAlerts({ limit: 8 }),
-      ]);
-      setStats(statsData);
-      setCases(casesData);
-      setPriorityAlerts(alertData.filter((a) => !['CLOSED', 'INVESTIGATING'].includes(a.status)).slice(0, 5));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const session = getDemoSession();
+  const [stats, setStats] = useState<any>(null);
+  const [counts, setCounts] = useState<any>(null);
+  const [auto, setAuto] = useState<any>(null);
+  const [queue, setQueue] = useState<InvestigationCaseSummary[] | null>(null);
+  const [evaluation, setEvaluation] = useState<any>(null);
 
   useEffect(() => {
-    loadData();
-    apiClient.getLatestEvaluation().then(setEvaluation).catch(() => setEvaluation(null));
-  }, [loadData]);
+    let alive = true;
+    const load = () => {
+      apiClient.getAlertStats().then((s) => alive && setStats(s)).catch(() => undefined);
+      apiClient.getCaseCounts().then((c) => alive && setCounts(c)).catch(() => undefined);
+      apiClient.getAutomationStatus().then((a) => alive && setAuto(a)).catch(() => undefined);
+      apiClient.getInvestigations({ review: 'pending', order: 'urgency', limit: 6 }).then((q) => alive && setQueue(q)).catch(() => alive && setQueue([]));
+    };
+    load();
+    apiClient.getLatestEvaluation().then((e) => alive && setEvaluation(e)).catch(() => undefined);
+    const t = window.setInterval(load, 15000);
+    return () => { alive = false; window.clearInterval(t); };
+  }, []);
 
-  const sortedCases = [...cases].sort(byReviewOrder);
-  const pendingReview = sortedCases.filter((c) => !c.analyst_review);
-  const topQueue = sortedCases.slice(0, 6);
-  const recentCases = [...cases].sort((a, b) => b.created_at.localeCompare(a.created_at)).slice(0, 4);
+  const patterns = useMemo(() => {
+    const b = stats?.alert_type_breakdown || {};
+    return PATTERN_ORDER.filter((k) => b[k]).map((k) => ({ name: alertTypeLabel(k), value: b[k] }));
+  }, [stats]);
 
-  const typeData = stats
-    ? Object.entries(stats.alert_type_breakdown)
-        .map(([code, count]) => ({ name: alertTypeLabel(code), count }))
-        .sort((a, b) => b.count - a.count)
-    : [];
+  const recs = useMemo(() => {
+    if (!counts) return [];
+    const t = counts.str_by_tier || {};
+    return [
+      { name: 'STR · Tier 1', value: t.TIER_1_URGENT || 0, color: '#DC2626' },
+      { name: 'STR · Tier 2', value: t.TIER_2_PRIORITY || 0, color: '#D97706' },
+      { name: 'STR · Tier 3', value: t.TIER_3_ROUTINE || 0, color: '#0284C7' },
+      { name: "Don't file", value: counts.by_recommendation?.NO_FILE || 0, color: '#059669' },
+    ];
+  }, [counts]);
 
-  const totalSeverity = stats
-    ? SEVERITY_ORDER.reduce((sum, s) => sum + (stats.severity_breakdown?.[s] || 0), 0)
-    : 0;
+  const share = auto?.ai_share;
+  const aiPct = share?.ai_pct ?? null;
+  const donut = aiPct === null ? [] : [{ name: 'AI', value: aiPct }, { name: 'Human', value: Math.max(0, 100 - aiPct) }];
+  const firstName = session?.analystName?.split(' ')[0] ?? 'there';
 
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-4 border-b-2 border-dashed border-black">
-        <div>
-          <span className="inline-block font-mono text-[10px] font-bold uppercase tracking-widest px-3 py-0.5 rounded-full border-2 border-black bg-white mb-1.5">
-            SUSHEVA BANK · AML OPERATIONS
-          </span>
-          <h1 className="font-display text-2xl font-bold uppercase tracking-tight">Overview</h1>
-        </div>
+      <PageHeader
+        title={`${greeting()}, ${firstName}`}
+        subtitle={
+          counts
+            ? <>AI has investigated <b className="num">{counts.total}</b> alerts. <b className="num">{counts.pending_review}</b> cases are waiting for your review.</>
+            : 'Loading your review queue…'
+        }
+        actions={
+          <button
+            className="btn-primary"
+            disabled={!queue?.length}
+            onClick={() => queue?.[0] && navigate(`/cases/${queue[0].case_id}`)}
+          >
+            Review next case <ArrowRight className="h-4 w-4" aria-hidden />
+          </button>
+        }
+      />
 
-        <div className="flex items-center gap-2.5">
-          <button
-            type="button"
-            onClick={loadData}
-            disabled={loading}
-            className="px-4 py-2 bg-white text-black font-mono text-xs font-bold uppercase brutal-btn hover:bg-black hover:text-white inline-flex items-center gap-1.5"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-            Refresh
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              pendingReview.length > 0
-                ? navigate(`/investigations/${pendingReview[0].case_id}`)
-                : navigate('/investigations')
-            }
-            className="px-5 py-2 bg-black text-white font-mono text-xs font-bold uppercase brutal-btn hover:bg-white hover:text-black inline-flex items-center gap-1.5"
-          >
-            <span>
-              {pendingReview.length > 0 ? `Review next (${pendingReview.length})` : 'Open cases'}
-            </span>
-            <ArrowRight className="h-3.5 w-3.5" />
-          </button>
-        </div>
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <Kpi label="Alerts raised" value={stats ? stats.total_alerts.toLocaleString('en-IN') : '—'} hint={stats ? `${stats.total_transactions.toLocaleString('en-IN')} transactions monitored` : undefined} icon={<ShieldAlert className="h-4 w-4 text-slate-400" />} />
+        <Kpi label="Investigated by AI" value={counts ? counts.total.toLocaleString('en-IN') : '—'} hint={auto ? `${auto.worker.queue.toLocaleString('en-IN')} alerts still in the AI queue` : undefined} tone="teal" icon={<Bot className="h-4 w-4 text-white/80" />} />
+        <Kpi label="Waiting for your review" value={counts ? counts.pending_review.toLocaleString('en-IN') : '—'} hint="Approve or disagree" tone="amber" icon={<UserCheck className="h-4 w-4 text-amber-700" />} />
+        <Kpi label="STRs recommended" value={counts ? counts.pending_str.toLocaleString('en-IN') : '—'} hint="Due within 7 working days" tone="navy" icon={<Gauge className="h-4 w-4 text-white/80" />} />
       </div>
 
-      {error && (
-        <div className="px-5 py-3 rounded-full border-2 border-black bg-black text-white font-mono text-xs flex items-center justify-between gap-3">
-          <span>[ERROR] Could not load overview data: {error}</span>
-          <button
-            type="button"
-            onClick={loadData}
-            className="px-3.5 py-1 rounded-full border border-white bg-white text-black font-bold uppercase shrink-0"
-          >
-            Retry
-          </button>
-        </div>
-      )}
+      <div className="grid gap-6 lg:grid-cols-3">
+        <section className="card card-pad lg:col-span-1" aria-labelledby="split-title">
+          <SectionTitle><span id="split-title">Who did the work</span></SectionTitle>
+          {aiPct === null ? <SkeletonRows rows={2} /> : (
+            <div className="flex items-center gap-5">
+              <div className="relative h-36 w-36 shrink-0">
+                <ResponsiveContainer>
+                  <PieChart>
+                    <Pie data={donut} dataKey="value" innerRadius={48} outerRadius={66} startAngle={90} endAngle={-270} stroke="none">
+                      <Cell fill="#0F766E" />
+                      <Cell fill="#F59E0B" />
+                    </Pie>
+                  </PieChart>
+                </ResponsiveContainer>
+                <div className="absolute inset-0 grid place-items-center text-center">
+                  <div><p className="text-2xl font-bold num">{aiPct}%</p><p className="text-[11px] text-slate-500">AI</p></div>
+                </div>
+              </div>
+              <div className="space-y-2 text-sm">
+                <p><span className="mr-2 inline-block h-2.5 w-2.5 rounded-full bg-brand" />AI steps <b className="num">{share.ai_steps.toLocaleString('en-IN')}</b></p>
+                <p><span className="mr-2 inline-block h-2.5 w-2.5 rounded-full bg-amber-500" />Human steps <b className="num">{share.human_steps.toLocaleString('en-IN')}</b></p>
+                <p className="text-xs text-slate-500">Counted from the SHA-256 audit chain: every agent step, LLM call and human action is one entry.</p>
+              </div>
+            </div>
+          )}
+        </section>
 
-      {/* Rounded KPI Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <button type="button" onClick={() => navigate('/alerts')} className="brutal-card p-5 text-left hover:bg-black hover:text-white transition-colors">
-          <div className="font-mono text-[10px] font-bold uppercase tracking-wider">Total alerts</div>
-          <div className="mt-2 flex items-baseline justify-between gap-2">
-            <span className="text-3xl font-bold font-mono tabular-nums">
-              {stats ? stats.total_alerts.toLocaleString('en-IN') : '—'}
-            </span>
-            <span className="text-[11px] font-mono tabular-nums px-2.5 py-0.5 rounded-full border border-black">
-              {stats?.pending_alerts ?? 0} pending
-            </span>
-          </div>
-        </button>
+        <section className="card card-pad" aria-labelledby="ai-now">
+          <SectionTitle><span id="ai-now">AI right now</span></SectionTitle>
+          {!auto ? <SkeletonRows rows={3} /> : (
+            <dl className="space-y-3 text-sm">
+              <div className="flex items-center justify-between gap-3">
+                <dt className="text-slate-600">Status</dt>
+                <dd className="flex items-center gap-2 font-semibold">
+                  {auto.worker.running ? <><span className="h-2 w-2 rounded-full bg-brand pulse-ring" />Investigating</> : auto.worker.queue > 0 ? 'Waiting for next sweep' : 'All alerts investigated'}
+                </dd>
+              </div>
+              <div className="flex items-center justify-between gap-3"><dt className="text-slate-600">Language model</dt>
+                <dd className="font-semibold text-right">{auto.llm.enabled ? `${auto.llm.provider === 'groq' ? 'Groq' : 'Custom'} · ${auto.llm.model}` : 'Not configured (built-in logic)'}</dd></div>
+              <div className="flex items-center justify-between gap-3"><dt className="text-slate-600">Planner</dt><dd className="font-semibold">{auto.worker.planner}</dd></div>
+              <div className="flex items-center justify-between gap-3"><dt className="text-slate-600">LLM calls today</dt>
+                <dd className="font-semibold num">{auto.llm.llm_calls_ok} ok · {auto.llm.llm_calls_fallback} fallback</dd></div>
+              {auto.llm.enabled && (
+                <div>
+                  <div className="flex justify-between text-xs text-slate-500"><span>Daily token budget</span>
+                    <span className="num">{auto.llm.tokens_used_today.toLocaleString('en-IN')} / {auto.llm.daily_token_budget.toLocaleString('en-IN')}</span></div>
+                  <div className="mt-1 h-2 rounded-full bg-slate-100"><div className="h-2 rounded-full bg-brand" style={{ width: `${Math.min(100, (100 * auto.llm.tokens_used_today) / Math.max(1, auto.llm.daily_token_budget))}%` }} /></div>
+                </div>
+              )}
+            </dl>
+          )}
+        </section>
 
-        <button type="button" onClick={() => navigate('/investigations')} className="brutal-card p-5 text-left hover:bg-black hover:text-white transition-colors">
-          <div className="font-mono text-[10px] font-bold uppercase tracking-wider">Cases investigated</div>
-          <div className="mt-2 flex items-baseline justify-between gap-2">
-            <span className="text-3xl font-bold font-mono tabular-nums">
-              {stats ? stats.total_cases_investigated.toLocaleString('en-IN') : '—'}
-            </span>
-            <span className="text-[11px] font-mono font-bold tabular-nums px-2.5 py-0.5 rounded-full bg-black text-white">
-              {pendingReview.length} waiting
-            </span>
-          </div>
-        </button>
-
-        <button type="button" onClick={() => navigate('/alerts')} className="rounded-3xl border-2 border-black shadow-brutal bg-black text-white p-5 text-left hover:bg-white hover:text-black transition-colors">
-          <div className="font-mono text-[10px] font-bold uppercase tracking-wider">Critical alerts</div>
-          <div className="mt-2 flex items-baseline justify-between gap-2">
-            <span className="text-3xl font-bold font-mono tabular-nums">
-              {stats ? (stats.severity_breakdown?.CRITICAL || 0).toLocaleString('en-IN') : '—'}
-            </span>
-            <span className="text-[11px] font-mono tabular-nums px-2.5 py-0.5 rounded-full border border-white">
-              {stats?.severity_breakdown?.HIGH || 0} high
-            </span>
-          </div>
-        </button>
-
-        <button type="button" onClick={() => navigate('/entities')} className="brutal-card p-5 text-left hover:bg-black hover:text-white transition-colors">
-          <div className="font-mono text-[10px] font-bold uppercase tracking-wider">Ledger coverage</div>
-          <div className="mt-2 flex items-baseline justify-between gap-2">
-            <span className="text-3xl font-bold font-mono tabular-nums">
-              {stats ? stats.total_transactions.toLocaleString('en-IN') : '—'}
-            </span>
-            <span className="text-[11px] font-mono tabular-nums px-2.5 py-0.5 rounded-full border border-black">
-              {stats ? stats.total_customers.toLocaleString('en-IN') : 0} cust.
-            </span>
-          </div>
-        </button>
+        <section className="card card-pad" aria-labelledby="evalh">
+          <SectionTitle right={<Link to="/evaluation" className="text-xs font-semibold text-brand hover:underline">Details</Link>}><span id="evalh">How accurate is the AI?</span></SectionTitle>
+          {!evaluation ? <SkeletonRows rows={2} /> : (
+            <div className="grid grid-cols-2 gap-3">
+              {[
+                ['Filing precision', evaluation.metrics_json?.filing?.precision ?? evaluation.precision_score],
+                ['Filing recall', evaluation.metrics_json?.filing?.recall ?? evaluation.recall_score],
+                ['Closed with written reason', evaluation.metrics_json?.filing?.alert_reduction_rate],
+                ['Corrupted reports caught', evaluation.metrics_json?.fact_check?.corruption_catch_rate],
+              ].map(([label, v]) => (
+                <div key={label as string} className="rounded-lg bg-slate-50 p-3">
+                  <p className="text-xl font-bold num">{typeof v === 'number' ? `${Math.round(v * 100)}%` : '—'}</p>
+                  <p className="text-xs text-slate-600">{label}</p>
+                </div>
+              ))}
+              <p className="col-span-2 text-xs text-slate-500">Measured on held-out synthetic alerts the AI never saw.</p>
+            </div>
+          )}
+        </section>
       </div>
 
-      {/* Latest Benchmark Strip */}
-      {evaluation?.metrics_json && (
-        <div className="brutal-card p-5">
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b-2 border-dashed border-black">
-            <div className="font-mono text-xs flex flex-wrap items-center gap-2">
-              <span className="px-3 py-0.5 rounded-full bg-black text-white font-bold uppercase text-[10px]">
-                LATEST EVALUATION
-              </span>
-              <span>
-                {evaluation.metrics_json.filing.cases_investigated} ALERTS · {evaluation.metrics_json.dataset}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => navigate('/evaluation')}
-              className="font-mono text-xs font-bold uppercase px-3 py-1 rounded-full border-2 border-black hover:bg-black hover:text-white transition-colors inline-flex items-center gap-1"
-            >
-              Full report <ArrowRight className="h-3 w-3" />
-            </button>
-          </div>
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-4 pt-4">
-            <div>
-              <div className="text-xl font-bold font-mono tabular-nums">
-                {(evaluation.metrics_json.filing.precision * 100).toFixed(0)}% /{' '}
-                {(evaluation.metrics_json.filing.recall * 100).toFixed(0)}%
-              </div>
-              <div className="font-mono text-[11px] uppercase mt-0.5">Filing precision / recall</div>
-            </div>
-            <div>
-              <div className="text-xl font-bold font-mono tabular-nums">
-                {(evaluation.metrics_json.filing.alert_reduction_rate * 100).toFixed(0)}%
-              </div>
-              <div className="font-mono text-[11px] uppercase mt-0.5">Closed with written memo</div>
-            </div>
-            <div>
-              <div className="text-xl font-bold font-mono tabular-nums">
-                {(evaluation.metrics_json.fact_check.genuine_reports_ready * 100).toFixed(0)}%
-              </div>
-              <div className="font-mono text-[11px] uppercase mt-0.5">Reports ledger-verified</div>
-            </div>
-            <div>
-              <div className="text-xl font-bold font-mono tabular-nums">
-                {(evaluation.metrics_json.fact_check.corruption_catch_rate * 100).toFixed(0)}%
-              </div>
-              <div className="font-mono text-[11px] uppercase mt-0.5">Corrupted reports caught</div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Priority Review Queue Table */}
-      <section className="brutal-card overflow-hidden">
-        <div className="px-6 py-4 border-b-2 border-black bg-black text-white flex items-center justify-between gap-3">
-          <div>
-            <h2 className="font-display text-sm font-bold uppercase tracking-wide">Priority review queue</h2>
-            <p className="font-mono text-[11px] opacity-90">Unreviewed and most urgent cases first</p>
-          </div>
-          <button
-            type="button"
-            onClick={() => navigate('/investigations')}
-            className="font-mono text-xs font-bold uppercase border-2 border-white rounded-full px-3.5 py-1 hover:bg-white hover:text-black transition-colors inline-flex items-center gap-1"
-          >
-            All cases ({cases.length}) <ArrowRight className="h-3 w-3" />
-          </button>
-        </div>
-
-        {loading && topQueue.length === 0 ? (
-          <div className="p-8 text-center font-mono text-xs">LOADING CASES…</div>
-        ) : topQueue.length === 0 ? (
-          <div className="p-8 text-center font-mono text-xs">
-            NO INVESTIGATED CASES YET.{' '}
-            <button type="button" onClick={() => navigate('/alerts')} className="font-bold underline">
-              GO TO ALERTS
-            </button>
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs text-left">
-              <thead>
-                <tr className="border-b-2 border-black bg-white font-mono uppercase tracking-wider text-[11px]">
-                  <th className="py-3 px-6 font-bold">Subject</th>
-                  <th className="py-3 px-4 font-bold">Recommendation</th>
-                  <th className="py-3 px-4 font-bold">Primary finding</th>
-                  <th className="py-3 px-4 font-bold">Review</th>
-                  <th className="py-3 px-6 text-right font-bold">Action</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y-2 divide-black">
-                {topQueue.map((c) => (
-                  <tr
-                    key={c.id}
-                    onClick={() => navigate(`/investigations/${c.case_id}`)}
-                    className="hover:bg-black hover:text-white cursor-pointer transition-colors"
-                  >
-                    <td className="py-3.5 px-6 whitespace-nowrap">
-                      <div className="font-bold">{c.subject_name || c.case_id}</div>
-                      <div className="text-[11px] font-mono opacity-80">{c.case_id}</div>
-                    </td>
-                    <td className="py-3.5 px-4 whitespace-nowrap">
-                      <FilingBadge decision={c.filing_decision} tier={c.filing_tier} />
-                    </td>
-                    <td className="py-3.5 px-4 max-w-md truncate">{c.headline || '—'}</td>
-                    <td className="py-3.5 px-4 whitespace-nowrap">
-                      {c.analyst_review ? (
-                        <span className="font-mono text-[11px] font-bold uppercase px-2.5 py-0.5 rounded-full border border-current">
-                          {REVIEW_LABEL[c.analyst_review] ?? c.analyst_review}
-                        </span>
-                      ) : (
-                        <span className="font-mono text-[11px] font-bold uppercase px-2.5 py-0.5 rounded-full border border-current border-dashed">
-                          NEEDS REVIEW
-                        </span>
-                      )}
-                    </td>
-                    <td className="py-3.5 px-6 text-right whitespace-nowrap font-mono font-bold uppercase">
-                      OPEN →
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
-
-      <section className="brutal-card overflow-hidden">
-        <div className="px-6 py-4 border-b-2 border-black flex items-center justify-between gap-3">
-          <div><h2 className="font-display text-sm font-bold uppercase tracking-wide">Open priority alerts</h2><p className="font-mono text-[11px]">Highest ranked alerts not closed or under investigation</p></div>
-          <button type="button" onClick={() => navigate('/alerts')} className="font-mono text-xs font-bold uppercase underline">Alert inbox →</button>
-        </div>
-        {priorityAlerts.length ? <ul className="divide-y-2 divide-black">{priorityAlerts.map((a) => <li key={a.alert_id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3"><span><b className="font-mono text-xs">{a.alert_id}</b><span className="ml-2 text-xs">{a.entity_id} · {alertTypeLabel(a.alert_type)}</span><span className="ml-2 font-mono text-[10px] font-bold">{a.severity}</span></span><button type="button" onClick={() => navigate(`/alerts?search=${encodeURIComponent(a.alert_id)}`)} className="font-mono text-[10px] font-bold uppercase underline">Review alert</button></li>)}</ul> : <p className="p-5 font-mono text-xs">No open alerts in the loaded records. This list reflects at most eight highest-ranked alerts.</p>}
-      </section>
-
-      <section className="brutal-card overflow-hidden">
-        <div className="px-6 py-4 border-b-2 border-black flex items-center justify-between gap-3"><div><h2 className="font-display text-sm font-bold uppercase tracking-wide">Recent investigations</h2><p className="font-mono text-[11px]">Latest case records available</p></div><button type="button" onClick={() => navigate('/audit')} className="font-mono text-xs font-bold uppercase underline">Audit trail →</button></div>
-        {recentCases.length ? <ul className="divide-y-2 divide-black">{recentCases.map((c) => <li key={c.case_id}><button type="button" onClick={() => navigate(`/investigations/${c.case_id}`)} className="w-full px-5 py-3 text-left flex flex-wrap justify-between items-center gap-2 hover:bg-black hover:text-white"><span><b className="font-mono text-xs">{c.case_id}</b><span className="ml-2 text-xs">{c.subject_name || c.alert_id} · {c.final_risk_band} · {c.final_decision}</span></span><span className="font-mono text-[10px]">{new Date(c.created_at).toLocaleString()}</span></button></li>)}</ul> : <p className="p-5 font-mono text-xs">No investigation records available.</p>}
-      </section>
-
-      {/* Monitoring Breakdown: Rounded Pill Bar Chart + Pill Severity Meter */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <section className="lg:col-span-7 brutal-card p-6 space-y-4">
-          <div className="border-b-2 border-dashed border-black pb-2.5">
-            <h2 className="font-display text-sm font-bold uppercase tracking-wide">
-              Alerts by detection pattern
-            </h2>
-            <p className="font-mono text-[11px]">India AML rules and Isolation Forest triggers</p>
-          </div>
-
-          {typeData.length === 0 ? (
-            <div className="h-56 flex items-center justify-center font-mono text-xs">
-              NO ALERT BREAKDOWN AVAILABLE.
-            </div>
+      <div className="grid gap-6 lg:grid-cols-5">
+        <section className="card card-pad lg:col-span-3" aria-labelledby="queue-title">
+          <SectionTitle right={<Link to="/cases" className="text-xs font-semibold text-brand hover:underline">All cases</Link>}><span id="queue-title">Next up for review</span></SectionTitle>
+          {!queue ? <SkeletonRows /> : queue.length === 0 ? (
+            <p className="text-sm text-slate-600">Nothing waiting. The AI will add cases here as it finishes them.</p>
           ) : (
-            <div className="h-64 w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart
-                  data={typeData}
-                  layout="vertical"
-                  margin={{ top: 4, right: 20, left: 10, bottom: 4 }}
-                >
-                  <XAxis type="number" stroke="#000000" fontSize={11} tickLine={false} />
-                  <YAxis
-                    type="category"
-                    dataKey="name"
-                    width={175}
-                    stroke="#000000"
-                    fontSize={11}
-                    tickLine={false}
-                  />
-                  <Tooltip
-                    cursor={{ fill: 'rgba(0,0,0,0.06)' }}
-                    contentStyle={{
-                      backgroundColor: '#FFFFFF',
-                      border: '2px solid #000000',
-                      borderRadius: '16px',
-                      boxShadow: '3px 3px 0px #000000',
-                      fontSize: '12px',
-                      fontFamily: "'Comic Relief', sans-serif",
-                      color: '#000000',
-                    }}
-                    formatter={(value: number) => [`${value} ALERTS`, 'COUNT']}
-                  />
-                  <Bar dataKey="count" barSize={16} radius={[0, 999, 999, 0]}>
-                    {typeData.map((entry) => (
-                      <Cell key={entry.name} fill="#000000" />
-                    ))}
+            <ul className="divide-y divide-line">
+              {queue.map((c) => (
+                <li key={c.case_id}>
+                  <Link to={`/cases/${c.case_id}`} className="-mx-2 flex flex-wrap items-center gap-3 rounded-lg px-2 py-3 hover:bg-slate-50">
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate font-semibold text-ink">{c.subject_name || c.case_id}</p>
+                      <p className="truncate text-xs text-slate-600">{c.headline}</p>
+                    </div>
+                    <RecommendationChip decision={c.filing_decision} tier={c.filing_tier} />
+                    <FileByChip fileBy={c.file_by} />
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <section className="card card-pad lg:col-span-2" aria-labelledby="rec-title">
+          <SectionTitle><span id="rec-title">AI recommendations</span></SectionTitle>
+          {!counts ? <SkeletonRows rows={3} /> : (
+            <div className="h-56">
+              <ResponsiveContainer>
+                <BarChart data={recs} layout="vertical" margin={{ left: 10, right: 20 }}>
+                  <XAxis type="number" hide />
+                  <YAxis type="category" dataKey="name" width={90} tick={{ fontSize: 12, fill: '#475569' }} axisLine={false} tickLine={false} />
+                  <Tooltip cursor={{ fill: '#F1F5F9' }} />
+                  <Bar dataKey="value" radius={[0, 6, 6, 0]} barSize={22} label={{ position: 'right', fontSize: 12, fill: '#0F172A' }}>
+                    {recs.map((r) => <Cell key={r.name} fill={r.color} />)}
                   </Bar>
                 </BarChart>
               </ResponsiveContainer>
             </div>
           )}
         </section>
-
-        <section className="lg:col-span-5 brutal-card p-6 flex flex-col justify-between space-y-5">
-          <div className="border-b-2 border-dashed border-black pb-2.5">
-            <h2 className="font-display text-sm font-bold uppercase tracking-wide">
-              Pre-investigation severity
-            </h2>
-            <p className="font-mono text-[11px]">Initial triage distribution</p>
-          </div>
-
-          {totalSeverity === 0 ? (
-            <div className="py-10 text-center font-mono text-xs">NO ALERTS RECORDED.</div>
-          ) : (
-            <div className="space-y-5">
-              {/* Pill-shaped Patterned Proportional Bar */}
-              <div className="h-6 w-full rounded-full border-2 border-black bg-white overflow-hidden flex">
-                {SEVERITY_ORDER.map((sev) => {
-                  const count = stats?.severity_breakdown?.[sev] || 0;
-                  if (count === 0) return null;
-                  const widthPct = (count / totalSeverity) * 100;
-                  return (
-                    <div
-                      key={sev}
-                      className={SEVERITY_META[sev].fillClass}
-                      style={{ width: `${widthPct}%` }}
-                      title={`${SEVERITY_META[sev].label}: ${count} (${widthPct.toFixed(1)}%)`}
-                    />
-                  );
-                })}
-              </div>
-
-              <div className="space-y-2">
-                {SEVERITY_ORDER.map((sev) => {
-                  const count = stats?.severity_breakdown?.[sev] || 0;
-                  const pct = totalSeverity > 0 ? (count / totalSeverity) * 100 : 0;
-                  return (
-                    <div
-                      key={sev}
-                      className="px-3.5 py-2 rounded-full border-2 border-black flex items-center justify-between text-xs font-mono"
-                    >
-                      <span className="flex items-center gap-2.5 font-bold uppercase">
-                        <span className={`h-3.5 w-3.5 rounded-full inline-block ${SEVERITY_META[sev].swatchClass}`} />
-                        {SEVERITY_META[sev].label}
-                      </span>
-                      <span className="tabular-nums font-bold">
-                        {count} <span className="font-normal ml-1">({pct.toFixed(0)}%)</span>
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          <div className="flex items-center justify-between font-mono text-xs pt-2">
-            <span className="uppercase">Raw queue</span>
-            <button
-              type="button"
-              onClick={() => navigate('/alerts')}
-              className="font-bold uppercase px-3 py-1 rounded-full border-2 border-black hover:bg-black hover:text-white transition-colors"
-            >
-              Inspect alerts →
-            </button>
-          </div>
-        </section>
       </div>
+
+      <section className="card card-pad" aria-labelledby="pat-title">
+        <SectionTitle right={<span className="text-xs text-slate-500">The 7 AML patterns + ML anomalies</span>}><span id="pat-title">Alerts by pattern</span></SectionTitle>
+        {!stats ? <SkeletonRows rows={3} /> : (
+          <div className="h-64">
+            <ResponsiveContainer>
+              <BarChart data={patterns} margin={{ bottom: 40 }}>
+                <XAxis dataKey="name" interval={0} angle={-20} textAnchor="end" height={60} tick={{ fontSize: 11, fill: '#475569' }} />
+                <YAxis tick={{ fontSize: 11, fill: '#475569' }} axisLine={false} tickLine={false} />
+                <Tooltip cursor={{ fill: '#F1F5F9' }} />
+                <Bar dataKey="value" fill="#1B3F70" radius={[6, 6, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        )}
+        <p className="mt-2 flex items-center gap-1.5 text-xs text-slate-500"><Sparkles className="h-3.5 w-3.5 text-brand" />Every alert is queued for the AI agents automatically. You only review the finished cases.</p>
+      </section>
     </div>
   );
 };
+
+export default Dashboard;

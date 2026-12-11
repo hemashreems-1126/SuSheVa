@@ -1,6 +1,6 @@
 """Comprehensive tests for Modules A–P: ingestion, Decimal fund-flow conservation, cycles, risk,
 multi-model anomalies, hidden networks, cross-case RBAC, NL assistant, reports (PDF/CSV/XLSX/JSON),
-evidence vault SHA-256 integrity, case workspace/collaboration, and fund recovery monitoring.
+evidence vault SHA-256 integrity, and case workspace/collaboration.
 """
 import datetime
 import io
@@ -329,29 +329,6 @@ def test_modules_i_j_k_l_m_n_o_p_rbac_and_end_to_end_workflows(client, tmp_path,
     cmt_res = client.post(f"/api/workspace/cases/{case_id_1}/comments", json={"body": "Confirmed UTR match.", "comment_type": "OBSERVATION"}, headers=inv_headers)
     assert cmt_res.status_code == 200
 
-    # Module N: Fund Recovery Monitoring (traced != recovered, exact Decimal)
-    bad_rec = client.post(f"/api/recovery/{case_id_1}", json={
-        "reported_amount": "100000.00", "traced_amount": "80000.00", "recovered_amount": "120000.00",
-    }, headers=inv_headers)
-    assert bad_rec.status_code == 400  # Recovered cannot exceed reported
-
-    rec = client.post(f"/api/recovery/{case_id_1}", json={
-        "txn_id": "TXN_ORIG_W1",
-        "account_id": "ACC_CON_W1",
-        "institution_name": "Partner Bank",
-        "reported_amount": "100000.00",
-        "identified_amount": "100000.00",
-        "traced_amount": "75000.00",
-        "frozen_amount": "40000.00",
-        "recovered_amount": "15000.00",
-        "status": "PARTIALLY_RECOVERED",
-    }, headers=inv_headers)
-    assert rec.status_code == 200
-    rec_data = rec.json()
-    assert rec_data["traced_amount"] == "75000.00"
-    assert rec_data["recovered_amount"] == "15000.00"
-    assert rec_data["untraced_amount"] == "25000.00"
-
     # Module L: Digital Evidence Vault with SHA-256 verification
     ev_bytes = b"Bank statement excerpt for TXN_ORIG_W1 - Susheva Bank"
     ev_up = client.post(
@@ -394,7 +371,7 @@ def test_modules_i_j_k_l_m_n_o_p_rbac_and_end_to_end_workflows(client, tmp_path,
         assert exp.status_code == 200
         assert exp.content.startswith(prefix), f"Export format {fmt} did not start with expected signature"
 
-    # Verify audit hash chain stayed 100% intact across all workspace/recovery/evidence/workflow writes!
+    # Verify audit hash chain stayed 100% intact across all workspace/evidence/workflow writes!
     chain = client.get(f"/api/audit/verify/{case_id_1}")
     assert chain.status_code == 200
     assert chain.json()["valid"] is True

@@ -149,6 +149,17 @@ async function write<T>(call: () => Promise<{ data: T }>): Promise<T> {
 }
 
 export const apiClient = {
+  // ---- AI automation (auto-investigation worker, LLM status, AI-vs-human share)
+  getLinkedCases: (caseId: string) => write(() => api.get<any>(`/investigations/${encodeURIComponent(caseId)}/linked`)),
+  getCaseCounts: () => write(() => api.get<any>('/investigations/counts/summary')),
+  getAutomationStatus: () => write(() => api.get<any>('/automation/status')),
+  getAiShare: (caseId?: string) => write(() => api.get<any>('/automation/ai-share', { params: caseId ? { case_id: caseId } : {} })),
+  runAutomationNow: () => write(() => api.post<any>('/automation/run-now')),
+  getCaseBriefing: (caseId: string, refresh = false) =>
+    write(() => api.get<any>(`/investigations/${encodeURIComponent(caseId)}/briefing`, { params: { refresh }, timeout: 90000 })),
+  getDisagreeSuggestions: (caseId: string) =>
+    write(() => api.get<any>(`/investigations/${encodeURIComponent(caseId)}/disagree-suggestions`, { timeout: 90000 })),
+
   getHealth: () => read(() => api.get('/health', { timeout: 60000 }), (snap) => snap.health),
 
   getEntity: (entityId: string) => read(() => api.get<EntityProfile>(`/entities/${encodeURIComponent(entityId)}`), (snap) => {
@@ -175,7 +186,7 @@ export const apiClient = {
   prioritizeAlerts: (batch_size = 50) => write(() => api.post<Alert[]>('/alerts/prioritize', { batch_size })),
 
   // Investigations
-  getInvestigations: (params?: { status?: string; decision?: string; risk_band?: string; planner_mode?: string; limit?: number; offset?: number }) =>
+  getInvestigations: (params?: { status?: string; decision?: string; risk_band?: string; planner_mode?: string; review?: 'pending' | 'done'; filing?: 'FILE_STR' | 'NO_FILE'; order?: 'newest' | 'urgency'; limit?: number; offset?: number }) =>
     read(() => api.get<InvestigationCaseSummary[]>('/investigations', { params }), (snap) => snap.cases as InvestigationCaseSummary[]),
   getInvestigationDetail: (caseId: string) =>
     read(
@@ -354,11 +365,4 @@ export const apiClient = {
     write(() => api.post<any>(`/workspace/cases/${encodeURIComponent(caseId)}/comments`, payload)),
   getCaseActivity: (caseId: string) => write(() => api.get<any>(`/workspace/cases/${encodeURIComponent(caseId)}/activity`)),
 
-  // Module N: Fund Recovery Monitoring
-  getRecoveryPortfolio: () => write(() => api.get<any>('/recovery')),
-  getCaseRecovery: (caseId: string) => write(() => api.get<any>(`/recovery/${encodeURIComponent(caseId)}`)),
-  createRecoveryRecord: (caseId: string, payload: Record<string, any>) =>
-    write(() => api.post<any>(`/recovery/${encodeURIComponent(caseId)}`, payload)),
-  updateRecoveryRecord: (recoveryId: string, payload: Record<string, any>) =>
-    write(() => api.patch<any>(`/recovery/record/${encodeURIComponent(recoveryId)}`, payload)),
 };

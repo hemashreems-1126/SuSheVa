@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
-from app.db.models import AssistantMessage, FundRecoveryRecord, InvestigationCase, Transaction
+from app.db.models import AssistantMessage, InvestigationCase, Transaction
 from app.security import UserContext, assert_case_access
 from app.services.cross_case import analyze_cross_case_intelligence
 from app.services.fund_flow import reconstruct_fund_flow
@@ -377,9 +377,6 @@ def _rule_based_answer(
             tools_executed.append(f"case_dossier_lookup(case_id={case_obj.case_id})")
             nar = case_obj.sar_narrative_json or {}
             ver = nar.get("verification") or {}
-            rec_rows = db.query(FundRecoveryRecord).filter(FundRecoveryRecord.case_id == case_obj.case_id).all()
-            recovered = sum((to_decimal(r.recovered_amount) for r in rec_rows), ZERO)
-            frozen = sum((to_decimal(r.frozen_amount) for r in rec_rows), ZERO)
             claims = nar.get("claims") or []
             for c in claims:
                 supporting_txn_ids.extend(e for e in (c.get("evidence_ids") or []) if str(e).startswith(("TXN_", "ING_", "API_", "IBM_")))
@@ -389,8 +386,7 @@ def _rule_based_answer(
                 f"Case {case_obj.case_id} ({case_obj.title or case_obj.subject_name or 'Investigation'}): "
                 f"status={case_obj.status}, filing recommendation={case_obj.filing_decision or 'PENDING'}, "
                 f"risk={case_obj.final_risk_band} ({case_obj.final_risk_score}), "
-                f"ledger-verified claims={ver.get('verified_claims', 0)}/{ver.get('total_claims', 0)}. "
-                f"Recorded recovery status: ₹{fmt_money(frozen)} frozen/lien-marked, ₹{fmt_money(recovered)} actually recovered."
+                f"ledger-verified claims={ver.get('verified_claims', 0)}/{ver.get('total_claims', 0)}."
             )
         elif not answer_parts:
             tools_executed.append("ledger_inventory_summary")

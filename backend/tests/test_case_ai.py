@@ -106,3 +106,17 @@ def test_copilot_rejects_numbers_not_in_tool_results(live_llm, monkeypatch):
         r = client.post("/api/assistant/query", json={"question": "How much came in?", "case_id": cid}).json()
         assert r["generated_by"] == "rules"                      # fell back to the rule-based answer
         assert "not fully backed" in r["uncertainty_notes"][0]
+
+
+def test_inbox_filters_order_and_counts():
+    with TestClient(app) as client:
+        counts = client.get("/api/investigations/counts/summary").json()
+        assert counts["total"] >= 1 and counts["pending_review"] + counts["reviewed"] == counts["total"]
+        strs = client.get("/api/investigations", params={"filing": "FILE_STR", "review": "pending", "order": "urgency"}).json()
+        assert all(c["filing_decision"] == "FILE_STR" and not c["analyst_review"] for c in strs)
+        tiers = [c["filing_tier"] for c in strs]
+        rank = {"TIER_1_URGENT": 0, "TIER_2_PRIORITY": 1}
+        assert [rank.get(t, 2) for t in tiers] == sorted(rank.get(t, 2) for t in tiers)
+        cid = client.get("/api/investigations").json()[0]["case_id"]
+        linked = client.get(f"/api/investigations/{cid}/linked").json()
+        assert "linked_cases" in linked

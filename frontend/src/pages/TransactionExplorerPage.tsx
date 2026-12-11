@@ -5,13 +5,13 @@ import { apiClient } from '../api/client';
 import { formatDateTime } from '../labels';
 
 /** Module A: Transaction Explorer & Multi-Format Data Ingestion (CSV, JSON, Excel + Synthetic Connector). */
-export const TransactionExplorerPage: React.FC = () => {
+export const TransactionExplorerPage: React.FC<{ initialSearch?: string; embedded?: boolean }> = ({ initialSearch = '', embedded = false }) => {
   const navigate = useNavigate();
   const [txns, setTxns] = useState<any[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState(initialSearch);
   const [txnType, setTxnType] = useState('');
   const [minAmount, setMinAmount] = useState('');
 
@@ -115,6 +115,7 @@ export const TransactionExplorerPage: React.FC = () => {
   return (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pb-4 border-b-2 border-dashed border-black">
+        {embedded ? <p className="text-sm text-slate-600">{total.toLocaleString('en-IN')} transactions in the ledger</p> : (
         <div>
           <span className="inline-block font-mono text-[10px] font-bold uppercase tracking-widest px-3 py-0.5 rounded-full border-2 border-black bg-white mb-1.5">
             MODULE A · LEDGER &amp; INGESTION
@@ -124,6 +125,7 @@ export const TransactionExplorerPage: React.FC = () => {
             {total.toLocaleString('en-IN')} TRANSACTIONS · CSV / JSON / EXCEL VALIDATION &amp; NORMALIZATION
           </p>
         </div>
+        )}
 
         <div className="flex flex-wrap items-center gap-2">
           <button
@@ -259,10 +261,10 @@ export const TransactionExplorerPage: React.FC = () => {
                         <td className="py-3 px-4 text-right whitespace-nowrap">
                           <button
                             type="button"
-                            onClick={() => navigate(`/fund-flow?txn=${encodeURIComponent(t.txn_id)}`)}
+                            onClick={() => navigate(`/search?q=${encodeURIComponent(t.receiver_account_id)}`)}
                             className="px-3 py-1 rounded-full border-2 border-black bg-white hover:bg-black hover:text-white font-mono text-[10px] font-bold uppercase inline-flex items-center gap-1"
                           >
-                            Trace <ArrowRight className="h-3 w-3" />
+                            Receiver <ArrowRight className="h-3 w-3" />
                           </button>
                         </td>
                       </tr>

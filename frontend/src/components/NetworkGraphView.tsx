@@ -36,7 +36,7 @@ const CY = H / 2;
 const inr = (x: number) => `₹${Math.round(x).toLocaleString('en-IN')}`;
 
 /**
- * Pure Black & White Rounded Neo-Brutalist Radial Money-Flow Diagram.
+ * Radial money-flow diagram: subject in teal, high-risk accounts in red, PEPs in amber.
  */
 export const NetworkGraphView: React.FC<NetworkGraphViewProps> = ({ graphData }) => {
   const nodes = graphData.nodes || [];
@@ -150,7 +150,7 @@ export const NetworkGraphView: React.FC<NetworkGraphViewProps> = ({ graphData })
               markerUnits="userSpaceOnUse"
               orient="auto-start-reverse"
             >
-              <path d="M 0 1 L 10 5 L 0 9 z" fill="#000000" />
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#1B3F70" />
             </marker>
           </defs>
 
@@ -160,8 +160,8 @@ export const NetworkGraphView: React.FC<NetworkGraphViewProps> = ({ graphData })
             rx={Math.min(W, H) * 0.27 * 1.42}
             ry={Math.min(W, H) * 0.27}
             fill="none"
-            stroke="#000000"
-            strokeOpacity={0.14}
+            stroke="#94A3B8"
+            strokeOpacity={0.35}
             strokeDasharray="4 4"
           />
           <ellipse
@@ -170,8 +170,8 @@ export const NetworkGraphView: React.FC<NetworkGraphViewProps> = ({ graphData })
             rx={Math.min(W, H) * 0.44 * 1.42}
             ry={Math.min(W, H) * 0.44}
             fill="none"
-            stroke="#000000"
-            strokeOpacity={0.14}
+            stroke="#94A3B8"
+            strokeOpacity={0.35}
             strokeDasharray="4 4"
           />
 
@@ -189,7 +189,7 @@ export const NetworkGraphView: React.FC<NetworkGraphViewProps> = ({ graphData })
                 y1={a.y}
                 x2={b.x}
                 y2={b.y}
-                stroke="#000000"
+                stroke={isTargetEdge ? '#0F766E' : '#1B3F70'}
                 strokeWidth={width}
                 strokeLinecap="round"
                 strokeDasharray={isTargetEdge ? undefined : '4 4'}
@@ -223,21 +223,21 @@ export const NetworkGraphView: React.FC<NetworkGraphViewProps> = ({ graphData })
               >
                 {n.is_target ? (
                   <>
-                    <circle cx={p.x} cy={p.y} r={17} fill="#FFFFFF" stroke="#000000" strokeWidth={2.5} />
-                    <circle cx={p.x} cy={p.y} r={11} fill="#000000" />
+                    <circle cx={p.x} cy={p.y} r={18} fill="#E7F5F3" stroke="#0F766E" strokeWidth={2.5} />
+                    <circle cx={p.x} cy={p.y} r={11} fill="#0F766E" />
                   </>
                 ) : isHighRisk ? (
                   <>
-                    <circle cx={p.x} cy={p.y} r={9.5} fill="#000000" stroke="#FFFFFF" strokeWidth={2} />
+                    <circle cx={p.x} cy={p.y} r={9.5} fill="#DC2626" stroke="#FFFFFF" strokeWidth={2} />
                     <circle cx={p.x} cy={p.y} r={3} fill="#FFFFFF" />
                   </>
                 ) : n.is_pep ? (
                   <>
-                    <circle cx={p.x} cy={p.y} r={9} fill="#FFFFFF" stroke="#000000" strokeWidth={2.5} strokeDasharray="3 2" />
-                    <circle cx={p.x} cy={p.y} r={3.5} fill="#000000" />
+                    <circle cx={p.x} cy={p.y} r={9} fill="#FEF3C7" stroke="#D97706" strokeWidth={2.5} strokeDasharray="3 2" />
+                    <circle cx={p.x} cy={p.y} r={3.5} fill="#D97706" />
                   </>
                 ) : (
-                  <circle cx={p.x} cy={p.y} r={7.5} fill="#FFFFFF" stroke="#000000" strokeWidth={2} />
+                  <circle cx={p.x} cy={p.y} r={7.5} fill="#FFFFFF" stroke="#1B3F70" strokeWidth={2} />
                 )}
 
                 {(n.is_target || hover === n.id) && (
@@ -246,8 +246,8 @@ export const NetworkGraphView: React.FC<NetworkGraphViewProps> = ({ graphData })
                     y={p.y - (n.is_target ? 23 : 15)}
                     textAnchor="middle"
                     fontSize={n.is_target ? 12 : 11}
-                    fontFamily="'Comic Relief', sans-serif"
-                    fill="#000000"
+                    fontFamily="Inter, sans-serif"
+                    fill="#0F172A"
                     fontWeight={700}
                   >
                     {n.is_target ? `${n.label} (SUBJECT)` : `${n.label} · ${n.id}`}
@@ -268,18 +268,18 @@ export const NetworkGraphView: React.FC<NetworkGraphViewProps> = ({ graphData })
               <span>RISK:{focusedNode.risk_tier}</span>
               {focusedNode.is_pep && <span className="border border-black px-2 py-0.5 rounded-full">PEP</span>}
               {focusedNode.is_sanctioned && (
-                <span className="bg-black text-white px-2 py-0.5 rounded-full">SANCTIONED</span>
+                <span className="chip-red">Sanctioned</span>
               )}
-              <span>IN: {inr(focusedIn)}</span>
-              <span>OUT: {inr(focusedOut)}</span>
+              <span className="num">In {inr(focusedIn)}</span>
+              <span className="num">Out {inr(focusedOut)}</span>
             </div>
           ) : (
             <div className="flex flex-wrap items-center gap-4">
-              <span className="font-bold">◉ SUBJECT</span>
-              <span>○ COUNTERPARTY</span>
-              <span>● HIGH RISK / SANCTIONED</span>
-              <span>◌ PEP</span>
-              <span>HOVER ANY CIRCLE TO INSPECT</span>
+              <span className="inline-flex items-center gap-1.5 font-semibold"><span className="h-3 w-3 rounded-full bg-brand" />Subject</span>
+              <span className="inline-flex items-center gap-1.5"><span className="h-3 w-3 rounded-full border-2 border-navy-700 bg-white" />Counterparty</span>
+              <span className="inline-flex items-center gap-1.5"><span className="h-3 w-3 rounded-full bg-red-600" />High risk / sanctioned</span>
+              <span className="inline-flex items-center gap-1.5"><span className="h-3 w-3 rounded-full border-2 border-dashed border-amber-600 bg-amber-100" />PEP</span>
+              <span className="text-slate-500">Hover a circle to see money in and out</span>
             </div>
           )}
           {graphData.display_note && <span className="text-[10px]">{graphData.display_note}</span>}

@@ -148,3 +148,34 @@ def analyze_cross_case_intelligence(
             f"{restricted_count} case(s) outside caller authorization were excluded without disclosing details."
         ),
     }
+
+
+def linked_cases_for(db: Session, user: UserContext, case_id: str) -> Dict[str, Any]:
+    """Other cases (that the user may see) sharing at least one account with this case."""
+    target = db.query(InvestigationCase).filter(InvestigationCase.case_id == case_id).first()
+    if not target:
+        raise ValueError(f"Investigation case '{case_id}' not found.")
+    mine = _extract_case_accounts(target)
+    subject = set((target.sar_narrative_json or {}).get("subject_accounts") or [])
+    links: List[Dict[str, Any]] = []
+    restricted = 0
+    for c in db.query(InvestigationCase).filter(InvestigationCase.case_id != case_id).all():
+        shared = mine & _extract_case_accounts(c)
+        if not shared:
+            continue
+        if not user.can_access_case(c.case_id, c.allowed_roles_json):
+            restricted += 1
+            continue
+        links.append({
+            "case_id": c.case_id,
+            "subject_name": c.subject_name,
+            "filing_decision": c.filing_decision,
+            "filing_tier": c.filing_tier,
+            "headline": c.headline,
+            "shared_accounts": sorted(shared)[:10],
+            "shares_subject": bool(subject & shared),
+            "reviewed": bool(c.feedback),
+        })
+    links.sort(key=lambda l: (not l["shares_subject"], -len(l["shared_accounts"])))
+    return {"case_id": case_id, "accounts_in_case": len(mine), "linked_cases": links[:30],
+            "restricted_cases_excluded": restricted}

@@ -63,7 +63,7 @@ export const AlertsPage: React.FC = () => {
     setActionError(null);
     try {
       const res = await apiClient.startInvestigation(alertId, getPlannerMode());
-      navigate(`/investigations/${res.case_id}`);
+      navigate(`/cases/${res.case_id}`);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
       setInvestigatingId(null);
@@ -210,9 +210,9 @@ export const AlertsPage: React.FC = () => {
                         {a.status}
                       </span>
                     </td>
-                    <td className="py-3.5 px-4 whitespace-nowrap">{relatedCase ? <button type="button" onClick={() => navigate(`/investigations/${relatedCase.case_id}`)} className="font-mono font-bold underline">{relatedCase.case_id}</button> : <span className="font-mono text-[10px]">Not investigated</span>}</td>
+                    <td className="py-3.5 px-4 whitespace-nowrap">{relatedCase ? <button type="button" onClick={() => navigate(`/cases/${relatedCase.case_id}`)} className="font-mono font-bold underline">{relatedCase.case_id}</button> : <span className="font-mono text-[10px]">Not investigated</span>}</td>
                     <td className="py-3.5 px-5 text-right whitespace-nowrap">
-                      {relatedCase ? <button type="button" onClick={() => navigate(`/investigations/${relatedCase.case_id}`)} className="px-3.5 py-1.5 bg-white text-black font-mono text-[11px] font-bold uppercase border-2 border-black rounded-full hover:bg-black hover:text-white">Open case</button> : <button
+                      {relatedCase ? <button type="button" onClick={() => navigate(`/cases/${relatedCase.case_id}`)} className="px-3.5 py-1.5 bg-white text-black font-mono text-[11px] font-bold uppercase border-2 border-black rounded-full hover:bg-black hover:text-white">Open case</button> : <button
                         type="button"
                         onClick={() => investigate(a.alert_id)}
                         disabled={investigatingId !== null || offline}

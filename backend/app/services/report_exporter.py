@@ -14,7 +14,7 @@ from openpyxl import Workbook
 from sqlalchemy.orm import Session
 
 from app.agents.auditing import verify_chain
-from app.db.models import AuditLog, CaseComment, CaseTask, FundRecoveryRecord, InvestigationCase
+from app.db.models import AuditLog, CaseComment, CaseTask, InvestigationCase
 from app.security import UserContext, assert_case_access
 from app.services.cross_case import analyze_cross_case_intelligence
 from app.services.fund_flow import reconstruct_fund_flow
@@ -73,29 +73,16 @@ def build_case_dossier(db: Session, case_id: str, user: UserContext) -> Dict[str
     # Cross-case links scoped to authorized user
     cross_case = analyze_cross_case_intelligence(db, user=user, account_query=primary_account, min_shared_cases=1)
 
-    # Recovery records (strictly separate statuses)
-    rec_rows = db.query(FundRecoveryRecord).filter(FundRecoveryRecord.case_id == case_id).all()
-    rec_totals = {
-        "reported_amount": fmt_money(sum((to_decimal(r.reported_amount) for r in rec_rows), ZERO)),
-        "identified_amount": fmt_money(sum((to_decimal(r.identified_amount) for r in rec_rows), ZERO)),
-        "traced_amount": fmt_money(sum((to_decimal(r.traced_amount) for r in rec_rows), ZERO)),
-        "notified_amount": fmt_money(sum((to_decimal(r.notified_amount) for r in rec_rows), ZERO)),
-        "bank_action_amount": fmt_money(sum((to_decimal(r.bank_action_amount) for r in rec_rows), ZERO)),
-        "frozen_amount": fmt_money(sum((to_decimal(r.frozen_amount) for r in rec_rows), ZERO)),
-        "recovered_amount": fmt_money(sum((to_decimal(r.recovered_amount) for r in rec_rows), ZERO)),
-        "untraced_amount": fmt_money(sum((to_decimal(r.untraced_amount) for r in rec_rows), ZERO)),
-    }
-
     comments = db.query(CaseComment).filter(CaseComment.case_id == case_id).order_by(CaseComment.created_at.asc()).all()
     tasks = db.query(CaseTask).filter(CaseTask.case_id == case_id).order_by(CaseTask.created_at.asc()).all()
     audit_logs = db.query(AuditLog).filter(AuditLog.case_id == case_id).order_by(AuditLog.id.asc()).all()
     chain_info = verify_chain(audit_logs) if audit_logs else {"valid": True, "entries": 0, "head_hash": None}
 
     reported_loss = case_obj.reported_loss_amount or (
-        fund_flow["summary"]["original_amount"] if fund_flow else rec_totals["reported_amount"]
+        fund_flow["summary"]["original_amount"] if fund_flow else "0.00"
     )
-    traceable_amount = fund_flow["summary"]["traced_downstream_amount"] if fund_flow else rec_totals["traced_amount"]
-    untraced_amount = fund_flow["summary"]["untraced_or_retained_amount"] if fund_flow else rec_totals["untraced_amount"]
+    traceable_amount = fund_flow["summary"]["traced_downstream_amount"] if fund_flow else "0.00"
+    untraced_amount = fund_flow["summary"]["untraced_or_retained_amount"] if fund_flow else "0.00"
 
     supporting_txns: List[str] = []
     if fund_flow:
@@ -163,10 +150,6 @@ def build_case_dossier(db: Session, case_id: str, user: UserContext) -> Dict[str
             },
             "10_traceable_amount": {"currency": "INR", "amount": traceable_amount},
             "11_untraced_amount": {"currency": "INR", "amount": untraced_amount},
-            "12_recovery_status": {
-                "totals": rec_totals,
-                "records_count": len(rec_rows),
-            },
             "13_supporting_transaction_references": supporting_txns,
             "14_limitations_and_uncertainty": limitations,
             "15_investigator_observations": [
@@ -206,8 +189,6 @@ def export_dossier(dossier: Dict[str, Any], fmt: str) -> Tuple[bytes, str, str]:
         writer.writerow(["2_Reported_Loss", "amount_inr", dossier["sections"]["2_reported_fraud_amount"]["amount"]])
         writer.writerow(["10_Traceable", "amount_inr", dossier["sections"]["10_traceable_amount"]["amount"]])
         writer.writerow(["11_Untraced", "amount_inr", dossier["sections"]["11_untraced_amount"]["amount"]])
-        for k, v in dossier["sections"]["12_recovery_status"]["totals"].items():
-            writer.writerow(["12_Recovery_Status", k, v])
         writer.writerow([])
         writer.writerow(["Transaction_ID", "Hop", "Sender", "Receiver", "Txn_Amount_INR", "Attributed_INR", "Method", "Uncertain", "Timestamp"])
         for ev in dossier["sections"]["6_transaction_flow"]:
@@ -243,11 +224,7 @@ def export_dossier(dossier: Dict[str, Any], fmt: str) -> Tuple[bytes, str, str]:
                 ev["confidence_level"], str(ev["is_uncertain"]), ev["timestamp"],
             ])
 
-        ws_rec = wb.create_sheet("Recovery & Observations")
-        ws_rec.append(["Recovery Metric", "Amount (INR)"])
-        for k, v in dossier["sections"]["12_recovery_status"]["totals"].items():
-            ws_rec.append([k, v])
-        ws_rec.append([])
+        ws_rec = wb.create_sheet("Observations")
         ws_rec.append(["Author", "Type", "Observation", "Timestamp"])
         for obs in dossier["sections"]["15_investigator_observations"]:
             ws_rec.append([obs["author"], obs["type"], obs["body"], obs["timestamp"]])
@@ -292,12 +269,10 @@ def export_dossier(dossier: Dict[str, Any], fmt: str) -> Tuple[bytes, str, str]:
         pdf.ln(2)
 
         section_heading("2. Financial Summary (Exact Decimal INR)")
-        rec_t = sec["12_recovery_status"]["totals"]
         write_body(
             f"Reported Fraud: INR {sec['2_reported_fraud_amount']['amount']} | "
             f"Traceable Downstream: INR {sec['10_traceable_amount']['amount']} | "
-            f"Untraced / Retained: INR {sec['11_untraced_amount']['amount']}\n"
-            f"Frozen/Lien-Marked: INR {rec_t['frozen_amount']} | Actually Recovered: INR {rec_t['recovered_amount']}"
+            f"Untraced / Retained: INR {sec['11_untraced_amount']['amount']}"
         )
         pdf.ln(2)
 

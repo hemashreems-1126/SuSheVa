@@ -246,6 +246,8 @@ def execute_investigation_case(
         case_obj.reasoning_json = final_state.get("reasoning_output")
         case_obj.sar_report_text = sar_res.get("formatted_markdown_report")
         case_obj.sar_narrative_json = sar_res
+        case_obj.filing_decision_code = (sar_res.get("filing_decision") or {}).get("decision")
+        case_obj.filing_tier_code = (sar_res.get("filing_decision") or {}).get("tier")
         case_obj.agent_trail_json = final_state.get("agent_trail")
         case_obj.completed_at = datetime.datetime.utcnow()
 

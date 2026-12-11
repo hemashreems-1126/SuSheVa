@@ -8,6 +8,7 @@ export const ALERT_TYPE_LABEL: Record<string, string> = {
   VELOCITY_ABUSE: 'Rapid repeated payments',
   FAN_IN_AGGREGATION: 'Many payers into one account',
   FAN_OUT_DISPERSION: 'One account paying many',
+  CYCLE_TOPOLOGY: 'Money going round in a loop',
   ISOLATION_FOREST: 'Unusual transaction (ML)',
 };
 

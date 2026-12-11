@@ -1,3 +1,4 @@
+import { RiskAnomalyPage } from './RiskAnomalyPage';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Play } from 'lucide-react';
 import { apiClient, isOffline, subscribeOffline } from '../api/client';
@@ -312,6 +313,14 @@ export const EvaluationPage: React.FC = () => {
           </section>
         </>
       )}
+
+      <section id="models" className="scroll-mt-24 space-y-3 pt-4">
+        <div>
+          <h2 className="text-xl font-bold">Models: risk scores and anomaly detection</h2>
+          <p className="text-sm text-slate-600">The account risk engine and the Isolation Forest / LOF anomaly models that feed the AI agents.</p>
+        </div>
+        <RiskAnomalyPage />
+      </section>
     </div>
   );
 };

@@ -89,6 +89,14 @@ export interface InvestigationCaseDetail {
   hypotheses: HypothesisItem[];
   audit_logs: AuditLogRow[];
   feedback: InvestigatorFeedbackItem[];
+  subject_name?: string | null;
+  headline?: string | null;
+  filing_decision?: string | null;
+  filing_tier?: string | null;
+  analyst_review?: string | null;
+  file_by?: string | null;
+  ai_briefing?: AiBriefing | null;
+  reviewed?: boolean;
 }
 
 export interface InvestigationCaseSummary {
@@ -117,6 +125,19 @@ export interface InvestigationCaseSummary {
   decision_rationale?: string;
   created_at: string;
   completed_at?: string;
+  file_by?: string | null;
+  ai_briefing?: AiBriefing | null;
+  reviewed?: boolean;
+}
+
+export interface AiBriefing {
+  what_happened: string;
+  why_it_matters: string;
+  recommendation: string;
+  uncertainties: string[];
+  generated_by: string;
+  generated_at?: string;
+  confidence?: { score: number; label: 'High' | 'Medium' | 'Low'; notes: string[] };
 }
 
 export interface EvaluationMetric {

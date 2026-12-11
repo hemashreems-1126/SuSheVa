@@ -185,7 +185,7 @@ export const AuditLogPage: React.FC = () => {
                         <td className="py-3 px-3 whitespace-nowrap">
                           {l.case_id ? (
                             <div className="flex items-center gap-2">
-                              <Link to={`/investigations/${l.case_id}`} className="font-mono font-bold underline">
+                              <Link to={`/cases/${l.case_id}`} className="font-mono font-bold underline">
                                 {l.case_id}
                               </Link>
                               {chainStatus ? (

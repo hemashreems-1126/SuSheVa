@@ -133,6 +133,11 @@ class InvestigationCase(Base):
     sar_narrative_json = Column(JSON, nullable=True)
     agent_trail_json = Column(JSON, nullable=True)  # chronological list of all agent steps
 
+    # Indexed copies of the filing decision / tier (the source of truth stays in sar_narrative_json),
+    # so the review inbox can filter and sort by urgency in SQL.
+    filing_decision_code = Column(String(16), nullable=True, index=True)
+    filing_tier_code = Column(String(32), nullable=True, index=True)
+
     @property
     def filing_decision(self):
         """FILE_STR / NO_FILE from the fact-checked report (None for cases from older versions)."""

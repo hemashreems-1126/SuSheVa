@@ -2,8 +2,10 @@ import datetime
 import uuid
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import case, func
 from sqlalchemy.orm import Session, selectinload
 from app.db.session import get_db
+from app.security import UserContext, get_user_context
 from app.agents.auditing import GENESIS_HASH, entry_hash
 from app.db.models import (
     InvestigationCase,
@@ -28,11 +30,29 @@ def list_investigations(
     decision: Optional[str] = None,
     risk_band: Optional[str] = None,
     planner_mode: Optional[str] = None,
+    review: Optional[str] = Query(default=None, pattern="^(pending|done)$"),
+    filing: Optional[str] = Query(default=None, pattern="^(FILE_STR|NO_FILE)$"),
+    order: str = Query(default="newest", pattern="^(newest|urgency)$"),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db)
 ):
     query = db.query(InvestigationCase).options(selectinload(InvestigationCase.feedback))
+    if review == "pending":
+        query = query.filter(~InvestigationCase.feedback.any())
+    elif review == "done":
+        query = query.filter(InvestigationCase.feedback.any())
+    if filing:
+        query = query.filter(InvestigationCase.filing_decision_code == filing)
+    if order == "urgency":
+        # Tier 1 STRs first, then Tier 2, Tier 3, then "don't file"; oldest first within each (deadline order).
+        urgency = case(
+            (InvestigationCase.filing_tier_code == "TIER_1_URGENT", 0),
+            (InvestigationCase.filing_tier_code == "TIER_2_PRIORITY", 1),
+            (InvestigationCase.filing_decision_code == "FILE_STR", 2),
+            else_=3,
+        )
+        query = query.order_by(urgency, InvestigationCase.completed_at.asc())
     if status:
         query = query.filter(InvestigationCase.status == status)
     if decision:
@@ -42,7 +62,29 @@ def list_investigations(
     if planner_mode:
         query = query.filter(InvestigationCase.planner_mode == planner_mode)
 
-    return query.order_by(InvestigationCase.created_at.desc()).offset(offset).limit(limit).all()
+    if order == "newest":
+        query = query.order_by(InvestigationCase.created_at.desc())
+    return query.offset(offset).limit(limit).all()
+
+
+@router.get("/counts/summary")
+def investigation_counts(db: Session = Depends(get_db)):
+    """Counts for the Cases inbox tabs and the Overview."""
+    base = db.query(InvestigationCase)
+    pending = base.filter(~InvestigationCase.feedback.any())
+    by_rec = dict(db.query(InvestigationCase.filing_decision_code, func.count(InvestigationCase.id))
+                  .group_by(InvestigationCase.filing_decision_code).all())
+    by_tier = dict(db.query(InvestigationCase.filing_tier_code, func.count(InvestigationCase.id))
+                   .filter(InvestigationCase.filing_decision_code == "FILE_STR")
+                   .group_by(InvestigationCase.filing_tier_code).all())
+    return {
+        "total": base.count(),
+        "pending_review": pending.count(),
+        "pending_str": pending.filter(InvestigationCase.filing_decision_code == "FILE_STR").count(),
+        "reviewed": base.filter(InvestigationCase.feedback.any()).count(),
+        "by_recommendation": {k or "PENDING": v for k, v in by_rec.items()},
+        "str_by_tier": {k or "UNTIERED": v for k, v in by_tier.items()},
+    }
 
 
 @router.get("/{case_id}", response_model=InvestigationCaseDetailResponse)
@@ -186,3 +228,13 @@ def get_disagree_suggestions(case_id: str, db: Session = Depends(get_db)):
     if not case_obj:
         raise HTTPException(status_code=404, detail="Investigation case not found")
     return disagree_suggestions(case_obj)
+
+
+@router.get("/{case_id}/linked")
+def get_linked_cases(case_id: str, db: Session = Depends(get_db), user: UserContext = Depends(get_user_context)):
+    """Other investigations that share accounts with this one (respects case-level access)."""
+    from app.services.cross_case import linked_cases_for
+    try:
+        return linked_cases_for(db, user, case_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc

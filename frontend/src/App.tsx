@@ -1,38 +1,35 @@
 import React, { useState } from 'react';
-import { BrowserRouter, Routes, Route, Link } from 'react-router-dom';
+import { BrowserRouter, Link, Navigate, Route, Routes, useParams } from 'react-router-dom';
 import { Layout } from './components/Layout';
 import { Dashboard } from './pages/Dashboard';
 import { AlertsPage } from './pages/AlertsPage';
-import { InvestigationsPage } from './pages/InvestigationsPage';
-import { InvestigationDetailPage } from './pages/InvestigationDetailPage';
+import { CasesPage } from './pages/CasesPage';
+import { CaseWorkspacePage } from './pages/CaseWorkspacePage';
 import { AuditLogPage } from './pages/AuditLogPage';
 import { EvaluationPage } from './pages/EvaluationPage';
 import { AdminPage } from './pages/AdminPage';
-import { EntityExplorerPage } from './pages/EntityExplorerPage';
-import { TransactionExplorerPage } from './pages/TransactionExplorerPage';
-import { FundFlowPage } from './pages/FundFlowPage';
-import { NetworkIntelligencePage } from './pages/NetworkIntelligencePage';
-import { RiskAnomalyPage } from './pages/RiskAnomalyPage';
-import { CrossCasePage } from './pages/CrossCasePage';
-import { AssistantPage } from './pages/AssistantPage';
-import { EvidenceVaultPage } from './pages/EvidenceVaultPage';
-import { FundRecoveryPage } from './pages/FundRecoveryPage';
+import { SearchPage } from './pages/SearchPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { LoginPage } from './pages/LoginPage';
 import { clearDemoSession, DemoSession, getDemoSession } from './auth/demoAuth';
 
 const NotFound: React.FC = () => (
-  <div className="p-8 brutal-card text-center max-w-md mx-auto mt-10 space-y-4">
-    <h1 className="text-lg font-display font-bold uppercase">404 — Page not found</h1>
-    <p className="text-xs font-mono">The requested route does not exist in the Susheva Bank workbench.</p>
-    <Link
-      to="/"
-      className="inline-block px-5 py-2 bg-black text-white text-xs font-mono font-bold uppercase brutal-btn hover:bg-white hover:text-black"
-    >
-      Back to Overview
-    </Link>
+  <div className="card card-pad mx-auto mt-10 max-w-md space-y-3 text-center">
+    <h1 className="text-lg font-semibold">Page not found</h1>
+    <p className="text-sm text-slate-600">This page doesn't exist in the Susheva Bank workbench.</p>
+    <Link to="/" className="btn-primary">Back to Overview</Link>
   </div>
 );
+
+/** Old links (from the 17-page version) still work: each one goes to where that feature lives now. */
+const LegacyCaseRedirect: React.FC = () => {
+  const { caseId } = useParams();
+  return <Navigate to={`/cases/${caseId}`} replace />;
+};
+const LegacyEntityRedirect: React.FC = () => {
+  const { entityId } = useParams();
+  return <Navigate to={`/search?q=${encodeURIComponent(entityId || '')}`} replace />;
+};
 
 export const App: React.FC = () => {
   const [session, setSession] = useState<DemoSession | null>(() => getDemoSession());
@@ -42,32 +39,33 @@ export const App: React.FC = () => {
     setSession(null);
   };
 
-  if (!session) {
-    return <LoginPage onLogin={setSession} />;
-  }
+  if (!session) return <LoginPage onLogin={setSession} />;
 
   return (
     <BrowserRouter>
       <Routes>
         <Route path="/" element={<Layout session={session} onLogout={handleLogout} />}>
           <Route index element={<Dashboard />} />
-          <Route path="investigations" element={<InvestigationsPage />} />
-          <Route path="investigations/:caseId" element={<InvestigationDetailPage />} />
+          <Route path="cases" element={<CasesPage />} />
+          <Route path="cases/:caseId" element={<CaseWorkspacePage />} />
           <Route path="alerts" element={<AlertsPage />} />
-          <Route path="transactions" element={<TransactionExplorerPage />} />
-          <Route path="fund-flow" element={<FundFlowPage />} />
-          <Route path="network" element={<NetworkIntelligencePage />} />
-          <Route path="risk-anomalies" element={<RiskAnomalyPage />} />
-          <Route path="cross-case" element={<CrossCasePage />} />
-          <Route path="assistant" element={<AssistantPage />} />
-          <Route path="evidence" element={<EvidenceVaultPage />} />
-          <Route path="recovery" element={<FundRecoveryPage />} />
+          <Route path="search" element={<SearchPage />} />
           <Route path="reports" element={<ReportsPage />} />
-          <Route path="entities" element={<EntityExplorerPage />} />
-          <Route path="entities/:entityId" element={<EntityExplorerPage />} />
           <Route path="audit" element={<AuditLogPage />} />
           <Route path="evaluation" element={<EvaluationPage />} />
-          <Route path="admin" element={<AdminPage />} />
+          <Route path="demo" element={<AdminPage />} />
+
+          {/* Redirects from the old 17-item navigation */}
+          <Route path="investigations" element={<Navigate to="/cases" replace />} />
+          <Route path="investigations/:caseId" element={<LegacyCaseRedirect />} />
+          <Route path="entities" element={<Navigate to="/search" replace />} />
+          <Route path="entities/:entityId" element={<LegacyEntityRedirect />} />
+          <Route path="transactions" element={<Navigate to="/search?tab=transactions" replace />} />
+          <Route path="risk-anomalies" element={<Navigate to="/evaluation#models" replace />} />
+          <Route path="admin" element={<Navigate to="/demo" replace />} />
+          {['fund-flow', 'network', 'cross-case', 'evidence', 'assistant', 'recovery'].map((p) => (
+            <Route key={p} path={p} element={<Navigate to="/cases" replace />} />
+          ))}
           <Route path="*" element={<NotFound />} />
         </Route>
       </Routes>

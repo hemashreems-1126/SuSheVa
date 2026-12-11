@@ -34,7 +34,7 @@ DECISION_LABEL = {
 TIER_LABEL = {
     "TIER_1_URGENT": "Tier 1 (urgent)",
     "TIER_2_PRIORITY": "Tier 2 (priority)",
-    "TIER_3_STANDARD": "Tier 3 (standard)",
+    "TIER_3_ROUTINE": "Tier 3 (routine)",
 }
 
 
