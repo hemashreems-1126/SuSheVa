@@ -1,0 +1,109 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@font-face {
+  font-family: 'Comic Relief';
+  src: url('./assets/fonts/ComicRelief-Regular.ttf') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Comic Relief';
+  src: url('./assets/fonts/ComicRelief-Bold.ttf') format('truetype');
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@layer base {
+  body {
+    font-family: 'Comic Relief', -apple-system, BlinkMacSystemFont, sans-serif;
+    background-color: #FFFFFF;
+    color: #000000;
+  }
+
+  h1, h2, h3 {
+    font-family: 'Comic Relief', sans-serif;
+  }
+
+  code, pre, kbd {
+    font-family: 'Comic Relief', ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Pure black & white neo-brutalist utility patterns for status distinction without color */
+.bw-hatch {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    #FFFFFF,
+    #FFFFFF 5px,
+    #000000 5px,
+    #000000 6px
+  );
+}
+
+.bw-hatch-dense {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    #FFFFFF,
+    #FFFFFF 3px,
+    #000000 3px,
+    #000000 5px
+  );
+}
+
+.bw-dots {
+  background-image: radial-gradient(#000000 1px, #FFFFFF 1px);
+  background-size: 6px 6px;
+}
+
+.bw-grid-bg {
+  background-color: #FFFFFF;
+  background-image: radial-gradient(rgba(0, 0, 0, 0.14) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+.brutal-card {
+  background-color: #FFFFFF;
+  border: 2px solid #000000;
+  border-radius: 1.5rem;
+  box-shadow: 4px 4px 0px 0px #000000;
+}
+
+.brutal-btn {
+  border: 2px solid #000000;
+  border-radius: 9999px;
+  box-shadow: 3px 3px 0px 0px #000000;
+  transition: transform 80ms ease, box-shadow 80ms ease, background-color 80ms ease, color 80ms ease;
+}
+
+.brutal-btn:hover:not(:disabled) {
+  transform: translate(-1px, -1px);
+  box-shadow: 4px 4px 0px 0px #000000;
+}
+
+.brutal-btn:active:not(:disabled) {
+  transform: translate(2px, 2px);
+  box-shadow: 0px 0px 0px 0px #000000;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #FFFFFF;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #000000;
+  border-radius: 9999px;
+}
