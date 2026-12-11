@@ -384,7 +384,10 @@ class LLMClient:
         return {"enabled": on, "provider": self.provider if on else "mock",
                 "model": self.model if on else None, "fast_model": self.fast_model if on else None,
                 "masks_pii": self.masks_pii if on else None,
-                **stats.snapshot(), **budget.snapshot()}
+                **stats.snapshot(), **budget.snapshot(),
+                # What the Overview's "tokens today" bar is measured against.
+                "daily_token_budget": settings.LLM_DAILY_TOKEN_BUDGET or
+                    settings.LLM_DAILY_TOKENS_PER_MODEL * len(set(self._candidates("strong")))}
 
     # ---- model routing
     def _candidates(self, tier: str) -> List[str]:
