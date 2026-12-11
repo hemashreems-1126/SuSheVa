@@ -102,7 +102,7 @@ anomaly models raise alerts (`services/monitor.py`, `services/anomaly_engine.py`
 |---|---|---|---|
 | 1 | Supervisor | Starts and routes the investigation (can loop back for more evidence) | – |
 | 2 | Planner | Writes the investigation plan for this alert | **Yes** |
-| 3 | Hypothesis | Competing explanations: suspicious *and* legitimate | **Yes** |
+| 3 | Hypothesis | Competing explanations: suspicious *and* legitimate | **Yes** (same call as the planner) |
 | 4 | Evidence retrieval | Pulls the ledger rows | – |
 | 5 | Graph relationship | Maps who paid whom (2 hops), cycles, watchlist paths | – |
 | 6 | Behaviour analysis | Compares with the account's own 45-day baseline | – |
@@ -119,12 +119,29 @@ anomaly models raise alerts (`services/monitor.py`, `services/anomaly_engine.py`
 Agents without the LLM are still AI/automation: rules, statistics, graph analysis and ML. The fact checker and the audit
 chain stay deterministic on purpose: an AI must not grade its own homework.
 
+### Why 15 agents and not one big LLM call?
+
+A fair question, because only 4 of the 15 agents call the LLM, and they make 3 calls per case. Honestly, most of
+the "agents" are pipeline stages. Keeping them separate still earns its place:
+
+- **Different jobs need different tools.** Graph traversal (NetworkX), baselines (statistics) and anomaly scores
+  (Isolation Forest) are exact and cheap in code. An LLM would be slower, cost tokens and could get the arithmetic wrong.
+- **Each step is audited on its own.** The regulator-facing audit chain records what each agent saw and concluded. One
+  prompt that does everything leaves one opaque entry.
+- **The AI can't check itself.** The filing decision and the fact checker are separate from the LLM agents, so a
+  hallucinated number is caught by code that never trusted the LLM.
+- **It degrades gracefully.** When the free tier runs out, only the 4 LLM agents fall back to built-in logic; the other
+  11 never needed the LLM.
+- **The loop.** Reasoning can send the case back for more evidence, which only works if evidence gathering is a separate step.
+
+Where separating them only cost tokens, they now share: the planner and hypothesis agent use one LLM call.
+
 ## AI does ~90% of the work, the human ~10%
 
 | Work | Who does it now |
 |---|---|
 | Notice the alert, triage it, start the investigation | **AI**: background worker (`services/automation.py`), highest priority first |
-| Plan, hypotheses, evidence, money trail, reasoning, risk, filing decision, STR draft | **AI**: the 15 agents, with the LLM in 4 of them |
+| Plan, hypotheses, evidence, money trail, reasoning, risk, filing decision, STR draft | **AI**: the 15 agents, with the LLM in 4 of them (3 calls per case) |
 | Check every number in the report | **AI**: deterministic fact checker |
 | Explain the case in plain English | **AI**: briefing written only from verified facts |
 | Answer the analyst's questions | **AI**: tool-calling copilot over the case's data |
@@ -149,6 +166,7 @@ All LLM calls go through one client (`backend/app/services/llm_client.py`):
 | `LLM_API_KEY` | your Groq key | optional | – |
 | `LLM_BASE_URL` | (automatic) | e.g. `http://localhost:11434/v1` (Ollama), vLLM, LM Studio, a bank-hosted fine-tuned model | – |
 | `LLM_MODEL` | `openai/gpt-oss-120b` | e.g. `llama3.1` | – |
+| `LLM_FAST_MODEL` | `openai/gpt-oss-20b` (automatic) | optional second model; `same` = one model | – |
 
 Guardrails:
 
@@ -161,8 +179,20 @@ Guardrails:
   This is also why banks may prefer a self-hosted custom model: data never leaves the bank.
 - **Prompt-injection defence.** Transaction remarks, KYC notes and documents are fenced as untrusted data;
   the model is told never to follow instructions inside them.
-- **Cost control.** Daily token budget (`LLM_DAILY_TOKEN_BUDGET`, default 90k ≈ Groq's free tier) and a cool-down after
-  rate limiting. When exhausted, the worker keeps going with the fallback logic and the UI says so.
+- **Built for the free tier.** Groq's free plan limits each model separately (gpt-oss-120b and gpt-oss-20b: 8,000
+  tokens/min, 30 requests/min, 1,000 requests/day, 200,000 tokens/day). So:
+  - heavy work (reasoning, STR drafting, copilot) goes to `LLM_MODEL`; quick work (plan + hypotheses, briefings,
+    document fields) goes to `LLM_FAST_MODEL`, and each falls over to the other on a 429;
+  - every response's `x-ratelimit-*` headers are read, and the next call waits only until its tokens fit
+    (seconds, not minutes);
+  - the planner and the hypothesis agent share **one** call (both agents still record their own step);
+  - the reasoning agent gets a compact evidence summary (~1k tokens instead of ~3.5k);
+  - at most `LLM_CONCURRENCY` (2) calls run at once, and background investigations leave 15% of each model's daily
+    requests for the investigator's own questions (`LLM_INTERACTIVE_RESERVE`).
+
+  In a simulation of those limits, 25 investigations made 75 LLM calls: 74 succeeded (99%) with zero 429s, using about
+  4,700 tokens per case. That is roughly **80 AI-investigated cases a day** on two free models; after that the
+  worker continues with the built-in logic and the audit trail says why.
 - **Audited.** Every LLM call (agent, provider, model, prompt hash, tokens, latency, ok/fallback) is an audit-chain entry.
 
 Without any key, everything still works with the built-in logic, and the UI labels that content "Built-in logic"
@@ -196,38 +226,64 @@ keyword "AI Assistant" page replaced by the real copilot. Old links redirect.
 
 ## Results (honest evaluation)
 
-These numbers come from the previous release's evaluation run (rules + agents, LLM off) and were not re-run for this version. They come from **actually running** detection, the agents, the filing decision and the fact checker on
-**held-out alerts** (`python run_eval.py --cases 200`, seed 42, full output in [`backend/evaluation_results.json`](backend/evaluation_results.json)).
+Every number comes from **actually running** detection, the 15 agents, the filing decision and the fact checker on
+**held-out alerts** (`python run_eval.py --cases 200`, seed 42, LLM off so it is reproducible; full output in
+[`backend/evaluation_results.json`](backend/evaluation_results.json)).
 
 **Ground truth:** an alert is truly suspicious if its subject account is controlled by the synthetic criminal network.
-Victims, smurfs/feeders and **legitimate look-alikes** (kirana shops collecting UPI payments, payroll runs, monthly rent splits, cash businesses) are
-negatives, so that no rule can look perfect.
+Victims, smurfs/feeders and **legitimate look-alikes** (kirana shops collecting UPI payments, payroll runs, monthly rent
+splits, cash businesses) are negatives, so that no rule can look perfect.
 
 | Stage | Metric | Result |
 |---|---|---|
-| **Detection** (351 alerts) | Alert precision · criminal accounts alerted | **79.2%** · **87.6%** of 499 |
-| **Filing decision** (196 investigated) | Precision / Recall / F1 | **86.6% / 73.6% / 0.795** |
-| | Alerts closed with a written reason (workload removed) | **39.3%** |
-| | Legitimate look-alikes wrongly filed | 30.8% of 52 |
-| | ROC-AUC of the weighted risk score alone | 0.56 *(weak; the evidence-based decision does the work)* |
-| **Fact checking** | Genuine reports fully verified · claims grounded · 5W1H completeness | **100% · 100% · 99.6%** |
-| | Deliberately corrupted reports caught (980 tests, 5 corruption types) | **99.9%** |
+| **Detection** (356 alerts) | Alert precision · criminal accounts alerted | **77.5%** · **86.8%** of 499 |
+| **Filing decision** (198 investigated) | Precision / Recall / F1 | **85.0% / 74.5% / 0.794** |
+| | Alerts closed with a written reason (workload removed) | **39.4%** |
+| | Legitimate look-alikes wrongly filed | 31.0% of 58 |
+| | ROC-AUC of the weighted risk score alone | 0.62 *(weak; the evidence-based decision does the work)* |
+| **Fact checking** | Genuine reports fully verified · claims grounded · 5W1H completeness | **100.0% · 100.0% · 99.1%** |
+| | Deliberately corrupted reports caught (990 tests, 5 corruption types) | **99.9%** |
 
 <details><summary>Per-alert-type breakdown</summary>
 
 | Alert type | Alerts | Detection precision | Investigated | Filed | Truly suspicious | Filing correct |
 |---|---|---|---|---|---|---|
-| Structuring (PAN threshold) | 22 | 95% | 22 | 22 | 21 | 95% |
-| Mule account | 65 | 91% | 27 | 18 | 21 | 89% |
+| Fan In Aggregation | 60 | 72% | 36 | 24 | 19 | 81% |
+| Fan Out Dispersion | 15 | 53% | 15 | 0 | 8 | 47% |
+| Isolation Forest | 120 | 71% | 37 | 16 | 20 | 57% |
 | Layering | 37 | 100% | 25 | 20 | 25 | 80% |
-| Fan-in aggregation | 60 | 72% | 36 | 24 | 19 | 81% |
-| UPI mule chain | 20 | 60% | 20 | 17 | 12 | 75% |
-| Velocity abuse | 17 | 65% | 17 | 4 | 11 | 59% |
-| Fan-out dispersion | 15 | 53% | 15 | 0 | 8 | 47% |
-| Isolation Forest | 115 | 76% | 34 | 14 | 23 | 50% |
+| Mule Account | 65 | 91% | 26 | 17 | 21 | 85% |
+| Structuring | 22 | 95% | 22 | 22 | 21 | 95% |
+| Upi Mule Chain | 20 | 60% | 20 | 17 | 12 | 75% |
+| Velocity Abuse | 17 | 65% | 17 | 4 | 11 | 59% |
 
 The five corruption types are: a number added to a sentence, an inflated value, a fabricated record ID, a claim with no evidence, and a number in free text.
 </details>
+
+### The catch: the same team wrote the data and the rules
+
+The synthetic dataset injects the 7 typologies with chosen timings and amounts, and the detection rules were written
+for the same typologies. That makes the numbers above optimistic. To measure how optimistic, `--profile shifted`
+generates the **same 7 typologies with timings and amounts the rules were not tuned to** (hops hours apart instead of
+minutes, deposits from ₹38,000 instead of ₹45,000, partial drains, cycles of 3–6 accounts):
+
+```bash
+python run_eval.py --profile shifted --cases 200      # output: backend/evaluation_results_shifted.json
+```
+
+| Metric (seed 42) | Standard data | Shifted data |
+|---|---|---|
+| Criminal accounts alerted | 86.8% | **68.7%** |
+| Filing precision / recall / F1 | 85.0% / 74.5% / 0.794 | 79.7% / 60.8% / 0.690 |
+| Layering alerts | 37 | **1** |
+| Structuring alerts | 22 | **8** |
+
+**Known limitation.** The pass-through (layering / mule) rule looks for money leaving within 2 hours, and the
+structuring rule for deposits of ₹45,000–₹49,999. Launderers who wait a few hours or deposit smaller amounts are
+missed. Widening the pass-through window to 24 hours was tried: on a fresh seed it raised coverage on shifted data
+(73.5% → 81.7%) but lowered filing F1 on normal data (0.721 → 0.667) because more legitimate look-alikes were filed,
+so it was not adopted. The fact checker's numbers do not depend on this. The real test is a dataset nobody here
+generated (below).
 
 **Evaluate on data the system did not generate:** download the
 [IBM AML dataset](https://www.kaggle.com/datasets/ealtman2019/ibm-transactions-for-anti-money-laundering-aml) (e.g. `HI-Small_Trans.csv`) and run

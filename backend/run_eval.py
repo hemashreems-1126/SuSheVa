@@ -4,6 +4,9 @@ SentinelGraph evaluation CLI.
   # Synthetic India-first benchmark (default)
   python run_eval.py --cases 200
 
+  # Stress test: same 7 typologies with timings/amounts the rules were not tuned to
+  python run_eval.py --profile shifted --cases 200
+
   # External dataset the system did not generate (IBM AML, Kaggle)
   python run_eval.py --ibm path/to/HI-Small_Trans.csv --max-rows 200000 --cases 200
 
@@ -30,6 +33,8 @@ def main() -> None:
     ap.add_argument("--customers", type=int, default=1000, help="Synthetic customers")
     ap.add_argument("--transactions", type=int, default=15400, help="Synthetic background transactions")
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--profile", choices=["standard", "shifted"], default="standard",
+                    help="Synthetic typology parameters: standard (the app's dataset) or shifted (stress test)")
     ap.add_argument("--db", default=os.path.join(HERE, "eval.db"), help="SQLite file used for the run")
     ap.add_argument("--out", default=os.path.join(HERE, "evaluation_results.json"))
     args = ap.parse_args()
@@ -54,8 +59,8 @@ def main() -> None:
         else:
             from app.services.data_generator import SyntheticAMLDataGenerator
             stats = SyntheticAMLDataGenerator(seed=args.seed).generate_and_seed_database(
-                db, num_customers=args.customers, num_transactions=args.transactions)
-            dataset = "synthetic-india-v2"
+                db, num_customers=args.customers, num_transactions=args.transactions, profile=args.profile)
+            dataset = "synthetic-india-v2" + ("" if args.profile == "standard" else f"-{args.profile}")
         print(f"[*] Loaded {dataset}: {stats}")
         alerts = transaction_monitor.scan_and_generate_alerts(db)
         print(f"[*] Monitoring raised {len(alerts)} alerts in {time.time() - t0:.0f}s; investigating up to {args.cases}...")

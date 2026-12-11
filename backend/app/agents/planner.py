@@ -80,7 +80,10 @@ def planner_node(state: InvestigationState) -> InvestigationState:
     severity = alert.get("severity", "MEDIUM")
 
     if planner_mode == "adaptive":
-        plan = llm_service.generate_adaptive_plan(alert, prior_evidence=state.get("evidence_data"))
+        plan = llm_service.generate_adaptive_plan(alert, prior_evidence=state.get("evidence_data"),
+                                                  customer_info=state.get("customer_data") or {})
+        if plan.get("prefetched_hypotheses"):
+            state["prefetched_hypotheses"] = plan.pop("prefetched_hypotheses")
     else:
         plan = get_static_checklist(alert_type, severity)
 

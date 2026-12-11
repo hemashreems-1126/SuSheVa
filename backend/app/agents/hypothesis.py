@@ -10,7 +10,8 @@ def hypothesis_node(state: InvestigationState) -> InvestigationState:
     alert = state.get("alert_data", {})
     customer = state.get("customer_data", {})
 
-    hypotheses = llm_service.generate_hypotheses(alert, customer)
+    prefetched = state.get("prefetched_hypotheses")
+    hypotheses = llm_service.generate_hypotheses(alert, customer, prefetched=prefetched)
 
     duration_ms = round((time.time() - t0) * 1000, 2)
     step_record = {
@@ -18,7 +19,8 @@ def hypothesis_node(state: InvestigationState) -> InvestigationState:
         "action": "HYPOTHESES_FORMULATED",
         "status": "COMPLETED",
         "duration_ms": duration_ms,
-        "summary": f"Formulated {len(hypotheses)} competing hypotheses to guide evidence retrieval.",
+        "summary": f"Formulated {len(hypotheses)} competing hypotheses to guide evidence retrieval"
+                   + (" (written in the planner's combined LLM call)." if prefetched else "."),
         "details": {"hypotheses": hypotheses},
         "timestamp": datetime.datetime.utcnow().isoformat()
     }

@@ -32,6 +32,7 @@ def live_client(monkeypatch):
     monkeypatch.setattr(settings, "USE_MOCK_LLM", False)
     monkeypatch.setattr(settings, "LLM_MASK_PII", "auto")
     monkeypatch.setattr(settings, "LLM_MAX_RETRIES", 0)
+    monkeypatch.setattr(settings, "LLM_FAST_MODEL", "same")  # one model unless a test sets two
     client = LLMClient()
     monkeypatch.setattr(llm_module.llm_service, "client", client)
     return client
@@ -159,5 +160,96 @@ def test_gpt_oss_gets_low_reasoning(monkeypatch):
         seen.update(json)
         return httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}]}, request=httpx.Request("POST", url))
     monkeypatch.setattr(client_module.httpx, "post", ok)
-    client._post({"model": client.model, "messages": []})
+    client._post({"messages": []})
     assert seen["reasoning_effort"] == "low" and seen["include_reasoning"] is False
+    assert client.fast_model == "openai/gpt-oss-20b"     # Groq: quick steps go to the second model
+
+
+def _two_model_client(monkeypatch):
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "groq")
+    monkeypatch.setattr(settings, "USE_MOCK_LLM", False)
+    monkeypatch.setattr(settings, "LLM_API_KEY", "k")
+    monkeypatch.setattr(settings, "LLM_MODEL", "openai/gpt-oss-120b")
+    monkeypatch.setattr(settings, "LLM_FAST_MODEL", "openai/gpt-oss-20b")
+    monkeypatch.setattr(settings, "LLM_MAX_RETRIES", 1)
+    monkeypatch.setattr(client_module, "budget", client_module._Budget())
+    monkeypatch.setattr(client_module.time, "sleep", lambda s: None)
+    return LLMClient()
+
+
+def test_rate_limit_on_one_model_fails_over_to_the_other(monkeypatch):
+    client = _two_model_client(monkeypatch)
+    sent = []
+
+    def fake(url, json=None, headers=None, timeout=None):
+        sent.append(json["model"])
+        if json["model"] == "openai/gpt-oss-120b":
+            return httpx.Response(429, headers={"retry-after": "30"},
+                                  json={"error": {"message": "Rate limit reached on tokens per minute (TPM)"}},
+                                  request=httpx.Request("POST", url))
+        return httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}],
+                                         "usage": {"total_tokens": 50}}, request=httpx.Request("POST", url))
+    monkeypatch.setattr(client_module.httpx, "post", fake)
+    data = client._post({"messages": [{"role": "user", "content": "hi"}]}, tier="strong")
+    assert sent == ["openai/gpt-oss-120b", "openai/gpt-oss-20b"] and data["_model"] == "openai/gpt-oss-20b"
+
+
+def test_daily_limit_blocks_that_model_for_the_day(monkeypatch):
+    client = _two_model_client(monkeypatch)
+
+    def fake(url, json=None, headers=None, timeout=None):
+        return httpx.Response(429, headers={"retry-after": "3600"},
+                              json={"error": {"message": "Rate limit reached on tokens per day (TPD)"}},
+                              request=httpx.Request("POST", url))
+    monkeypatch.setattr(client_module.httpx, "post", fake)
+    with pytest.raises(LLMUnavailable, match="rate-limited"):
+        client._post({"messages": [{"role": "user", "content": "hi"}]}, tier="strong")
+    snap = {m["model"]: m for m in client_module.budget.snapshot()["models"]}
+    assert snap["openai/gpt-oss-120b"]["paused_for_s"] > 600 and "daily" in snap["openai/gpt-oss-120b"]["paused_reason"]
+
+
+def test_pacing_follows_the_providers_token_headers(monkeypatch):
+    _two_model_client(monkeypatch)
+    gate = client_module.budget.gate("openai/gpt-oss-120b")
+    gate.update_from_headers({"x-ratelimit-remaining-tokens": "300", "x-ratelimit-reset-tokens": "7.5s",
+                              "x-ratelimit-limit-tokens": "8000", "x-ratelimit-remaining-requests": "500",
+                              "x-ratelimit-limit-requests": "1000"})
+    wait = gate.wait_needed(2000, background=False)
+    assert 7 < wait < 9                                     # waits for the minute window, not 5 minutes
+    assert gate.wait_needed(200, background=False) == 0.0
+    gate.update_from_headers({"x-ratelimit-remaining-requests": "100"})
+    assert gate.wait_needed(200, background=True) is None   # last 15% of the day is kept for the investigator
+    assert gate.wait_needed(200, background=False) == 0.0
+
+
+def test_reset_header_parsing():
+    assert client_module._parse_reset("2m59.56s") == pytest.approx(179.56)
+    assert client_module._parse_reset("7.66s") == pytest.approx(7.66)
+    assert client_module._parse_reset("1h2m3s") == pytest.approx(3723)
+    assert client_module._parse_reset("250ms") == pytest.approx(0.25)
+
+
+def test_planner_and_hypotheses_share_one_call(live_client, monkeypatch):
+    calls = []
+
+    def fake(url, json=None, headers=None, timeout=None):
+        calls.append(json)
+        body = {"primary_objective": "Check the mule chain", "required_data_sources": ["ledger"],
+                "planned_steps": [{"step_number": i + 1, "agent": a, "objective": "x"}
+                                  for i, a in enumerate(llm_module.AGENT_ORDER)],
+                "adaptation_reason": "UPI pattern",
+                "hypotheses": [{"hypothesis_id": "H1", "title": "Mule", "description": "d", "probability": 0.7,
+                                "type": "SUSPICIOUS"},
+                               {"hypothesis_id": "H2", "title": "Shop", "description": "d", "probability": 0.3,
+                                "type": "LEGITIMATE"}]}
+        import json as _j
+        return httpx.Response(200, json={"choices": [{"message": {"content": _j.dumps(body)}}],
+                                         "usage": {"total_tokens": 900}}, request=httpx.Request("POST", url))
+    monkeypatch.setattr(client_module.httpx, "post", fake)
+    svc = llm_module.llm_service
+    plan = svc.generate_adaptive_plan({"alert_type": "UPI_MULE_CHAIN", "entity_id": "ACC_X"}, {},
+                                      customer_info={"full_name": "Ravi Kumar", "occupation": "Student"})
+    pre = plan.pop("prefetched_hypotheses")
+    assert len(pre) == 2 and plan["generated_by"].startswith("llm:")
+    assert svc.generate_hypotheses({}, {}, prefetched=pre) == pre
+    assert len(calls) == 1

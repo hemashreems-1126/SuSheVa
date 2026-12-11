@@ -26,12 +26,18 @@ class Settings(BaseSettings):
     # Mask customer names, PAN, phones, e-mails and account IDs before data leaves the bank.
     # "auto" = mask for external APIs, not for a model on localhost / a private network.
     LLM_MASK_PII: str = "auto"
-    # Stop calling the LLM for the rest of the day after this many tokens (0 = no limit). Groq's free
-    # tier has daily token limits; after the budget the fallback is used.
-    LLM_DAILY_TOKEN_BUDGET: int = 90000
-    LLM_COOLDOWN_S: int = 120                  # longest pause after an HTTP 429 (rate limit)
-    # Pace calls under the provider's tokens-per-minute limit (Groq free tier: about 8k/min for gpt-oss-120b).
-    LLM_TOKENS_PER_MINUTE: int = 8000
+    # Groq's free plan counts limits PER MODEL (gpt-oss-120b and gpt-oss-20b: 30 requests/min,
+    # 1,000 requests/day, 8,000 tokens/min, 200,000 tokens/day each). So heavy reasoning goes to the
+    # main model and quick steps to a second "fast" model, and each falls over to the other.
+    LLM_FAST_MODEL: Optional[str] = None       # default on Groq: openai/gpt-oss-20b ("same" = use LLM_MODEL only)
+    LLM_TOKENS_PER_MINUTE: int = 8000          # per model; replaced by the provider's own headers once known
+    LLM_DAILY_TOKENS_PER_MODEL: int = 190000   # stop just under the provider's daily token limit
+    LLM_DAILY_TOKEN_BUDGET: int = 0            # optional overall cap across models (0 = none)
+    LLM_INTERACTIVE_RESERVE: float = 0.15      # share of each model's daily requests kept for the investigator
+    LLM_CONCURRENCY: int = 2                   # LLM calls in flight at once, across all investigations
+    LLM_MAX_WAIT_BACKGROUND_S: float = 45.0    # background work waits this long for a free slot
+    LLM_MAX_WAIT_INTERACTIVE_S: float = 20.0   # the investigator never waits longer than this
+    LLM_COOLDOWN_S: int = 120                  # (legacy) longest pause after an HTTP 429
     # Legacy names (still honoured)
     GROQ_API_KEY: Optional[str] = None
     GROQ_MODEL: str = "openai/gpt-oss-120b"  # llama-3.3-70b-versatile was retired on 16 Aug 2026
@@ -108,6 +114,17 @@ class Settings(BaseSettings):
         if self.LLM_MODEL:
             return self.LLM_MODEL
         return self.GROQ_MODEL if self.llm_provider == "groq" else "llama3.1"
+
+    @property
+    def llm_fast_model(self) -> Optional[str]:
+        v = (self.LLM_FAST_MODEL or "").strip()
+        if v.lower() == "same":
+            return None
+        if v:
+            return v
+        if self.llm_provider == "groq" and self.llm_model.startswith("openai/gpt-oss-120b"):
+            return "openai/gpt-oss-20b"
+        return None
 
     @property
     def llm_base_url(self) -> str:

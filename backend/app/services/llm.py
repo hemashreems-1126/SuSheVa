@@ -52,6 +52,19 @@ class HypothesesOut(BaseModel):
         return v
 
 
+class PlanAndHypothesesOut(PlanOut):
+    """One call for two agents: the planner's plan and the hypothesis agent's competing explanations.
+    Halves the requests per case on rate-limited free tiers; each agent still records its own step."""
+    hypotheses: List[_Hypothesis] = Field(min_length=2, max_length=4)
+
+    @field_validator("hypotheses")
+    @classmethod
+    def _needs_both_sides(cls, v):
+        if not any(h.type == "LEGITIMATE" for h in v):
+            raise ValueError("include at least one LEGITIMATE explanation")
+        return v
+
+
 class _EvaluatedHypothesis(BaseModel):
     hypothesis_id: str
     status: Literal["SUPPORTED", "REFUTED", "INCONCLUSIVE", "PARTIALLY_SUPPORTED"]
@@ -104,29 +117,52 @@ class GroqLLMService:
         return self.client.label
 
     # 1. Adaptive Investigation Planner
-    def generate_adaptive_plan(self, alert: Dict[str, Any], prior_evidence: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def generate_adaptive_plan(self, alert: Dict[str, Any], prior_evidence: Optional[Dict[str, Any]] = None,
+                               customer_info: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Plan for the six sub-agents. When ``customer_info`` is given, the same call also returns the
+        hypothesis agent's competing hypotheses (``plan["prefetched_hypotheses"]``)."""
         alert_type = alert.get("alert_type", "ANOMALY")
         entity_id = alert.get("entity_id", "UNKNOWN")
         severity = alert.get("severity", "MEDIUM")
+        combined = customer_info is not None
+        cust = customer_info or {}
 
         try:
+            system = ("You are the lead investigator in an Indian bank's AML (anti-money-laundering) unit. "
+                      "Write an investigation plan for one alert. The six sub-agents run in this fixed order: "
+                      + ", ".join(AGENT_ORDER) + ". Give each one a specific objective for THIS alert "
+                      "(what to look for and why). Keep each objective to one sentence.")
+            user = ("Alert:\n" + fence({"alert_type": alert_type, "entity_id": entity_id, "severity": severity,
+                                        "trigger_reason": alert.get("trigger_reason"),
+                                        "features": alert.get("features_json") or {}})
+                    + "\nEvidence gathered so far (may be empty):\n" + fence(_compact_evidence(prior_evidence or {})))
+            shape = ('{"primary_objective": str, "required_data_sources": [str], '
+                     '"planned_steps": [{"step_number": int, "agent": str, "objective": str}] (exactly the six agents, '
+                     'in order), "adaptation_reason": str')
+            if combined:
+                system += (" Also act as the hypothesis analyst: write 2 to 3 competing, testable hypotheses that "
+                           "could explain the alert, at least one suspicious (e.g. UPI money mule, structuring below "
+                           "the Rs 50,000 PAN threshold, layering) and at least one legitimate (e.g. kirana shop "
+                           "collections, payroll, rent split). Probabilities are prior beliefs and sum to about 1.")
+                user += "\nCustomer profile:\n" + fence({"full_name": cust.get("full_name"),
+                                                         "occupation": cust.get("occupation"),
+                                                         "risk_tier": cust.get("risk_tier"),
+                                                         "kyc_notes": cust.get("kyc_notes")})
+                shape += (', "hypotheses": [{"hypothesis_id": "H1", "title": str, "description": str, '
+                          '"probability": float, "type": "SUSPICIOUS" or "LEGITIMATE"}]')
             out = self.client.complete_json(
-                agent="InvestigationPlanner",
-                system=("You are the lead investigator in an Indian bank's AML (anti-money-laundering) unit. "
-                        "Write an investigation plan for one alert. The six sub-agents run in this fixed order: "
-                        + ", ".join(AGENT_ORDER) + ". Give each one a specific objective for THIS alert "
-                        "(what to look for and why). Keep each objective to one sentence."),
-                user=("Alert:\n" + fence({"alert_type": alert_type, "entity_id": entity_id, "severity": severity,
-                                          "trigger_reason": alert.get("trigger_reason"),
-                                          "features": alert.get("features_json") or {}})
-                      + "\nEvidence gathered so far (may be empty):\n" + fence(prior_evidence or {})
-                      + '\nReturn JSON: {"primary_objective": str, "required_data_sources": [str], '
-                        '"planned_steps": [{"step_number": int, "agent": str, "objective": str}] (exactly the six agents, '
-                        'in order), "adaptation_reason": str}'),
-                schema=PlanOut,
+                agent="InvestigationPlanner" + (" + HypothesisGenerationAgent" if combined else ""),
+                system=system,
+                user=user + "\nReturn JSON: " + shape + "}",
+                schema=PlanAndHypothesesOut if combined else PlanOut,
+                names=[cust["full_name"]] if cust.get("full_name") else None,
+                tier="fast", max_tokens=1500,
             )
             plan = out.model_dump()
-            plan.update(planner_mode="adaptive", alert_type=alert_type, generated_by=f"llm:{self.client.label}")
+            label = f"llm:{self.client.label}"
+            if combined:
+                plan["prefetched_hypotheses"] = [dict(h, generated_by=label) for h in plan.pop("hypotheses")]
+            plan.update(planner_mode="adaptive", alert_type=alert_type, generated_by=label)
             return plan
         except LLMUnavailable:
             pass
@@ -180,7 +216,10 @@ class GroqLLMService:
         }
 
     # 2. Hypothesis Generation Agent
-    def generate_hypotheses(self, alert: Dict[str, Any], customer_info: Dict[str, Any]) -> List[Dict[str, Any]]:
+    def generate_hypotheses(self, alert: Dict[str, Any], customer_info: Dict[str, Any],
+                            prefetched: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
+        if prefetched:  # already produced by the planner's combined call
+            return prefetched
         alert_type = alert.get("alert_type", "ANOMALY")
         cust_name = customer_info.get("full_name", "Subject")
         occ = customer_info.get("occupation", "Professional")
@@ -343,6 +382,7 @@ class GroqLLMService:
                         '"status": "SUPPORTED"|"REFUTED"|"INCONCLUSIVE"|"PARTIALLY_SUPPORTED", "updated_probability": float, '
                         '"key_corroborating_facts": [str], "contradicting_facts": [str]}], "confidence_score": float, '
                         '"needs_more_evidence": bool, "missing_evidence_reasons": [str]}'),
+                tier="strong", max_tokens=1500,
                 schema=ReasoningOut,
                 names=names,
             )
@@ -482,6 +522,7 @@ class GroqLLMService:
                           + '\nReturn JSON: {"claims": [{"claim_id": str, "text": str}], "modus_operandi": str}'),
                     schema=DraftOut,
                     names=[customer.get("full_name")] if customer.get("full_name") else None,
+                    tier="strong", max_tokens=1500,
                 )
                 rewritten = {c.claim_id: c.text for c in out.claims}
                 kept_original = 0

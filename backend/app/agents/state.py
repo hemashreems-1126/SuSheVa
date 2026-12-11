@@ -12,6 +12,7 @@ class InvestigationState(TypedDict):
     # Phase 2: Multi-Agent outputs
     plan: Dict[str, Any]
     hypotheses: List[Dict[str, Any]]
+    prefetched_hypotheses: List[Dict[str, Any]]  # written by the planner's combined LLM call
     
     # Sub-agent Evidence Store
     evidence_data: Dict[str, Any]

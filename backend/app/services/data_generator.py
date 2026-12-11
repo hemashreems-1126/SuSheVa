@@ -36,6 +36,29 @@ KYC_NOTES_TEMPLATES = [
 ]
 
 
+# Pattern parameters. "standard" reproduces the original dataset exactly (same random draws).
+_PROFILES = {
+    "standard": {
+        "struct_n": (6, 6), "struct_amt": (45000.0, 49900.0), "struct_gap_min": (15, 90),
+        "layer_len": (5, 5), "layer_gap_min": (5, 25), "layer_keep": (0.98, 0.98),
+        "mule_drain": (0.97, 0.97), "mule_delay_min": (10, 45),
+        "vel_n": (10, 10), "vel_gap_s": (15, 60),
+        "fan_n": (8, 8), "fanin_gap_min": (10, 30), "fanout_gap_min": (5, 20), "fanin_amt": (8000.0, 14000.0), "fanout_amt": (4500.0, 9200.0),
+        "cycle_len": (4, 4), "cycle_gap_min": (10, 30), "cycle_keep": (0.99, 0.99),
+        "upi_n": (6, 10), "upi_gap_min": (3, 40), "upi_drain": (0.95, 0.95), "upi_drain_gap_min": (2, 15),
+    },
+    "shifted": {
+        "struct_n": (4, 7), "struct_amt": (38000.0, 49900.0), "struct_gap_min": (60, 600),
+        "layer_len": (4, 7), "layer_gap_min": (30, 360), "layer_keep": (0.90, 0.99),
+        "mule_drain": (0.80, 0.95), "mule_delay_min": (60, 600),
+        "vel_n": (6, 10), "vel_gap_s": (30, 240),
+        "fan_n": (5, 9), "fanin_gap_min": (20, 180), "fanout_gap_min": (15, 120), "fanin_amt": (5000.0, 20000.0), "fanout_amt": (3000.0, 15000.0),
+        "cycle_len": (3, 6), "cycle_gap_min": (60, 720), "cycle_keep": (0.95, 0.99),
+        "upi_n": (5, 10), "upi_gap_min": (5, 120), "upi_drain": (0.75, 0.95), "upi_drain_gap_min": (10, 180),
+    },
+}
+
+
 class SyntheticAMLDataGenerator:
     """
     Synthetic Financial Data Generator for AML / Financial Crime Investigations.
@@ -60,9 +83,18 @@ class SyntheticAMLDataGenerator:
         db: Session,
         num_customers: int = 1000,
         num_transactions: int = 15400,
-        fraud_ratio: float = 0.12
+        fraud_ratio: float = 0.12,
+        profile: str = "standard",
     ) -> Dict[str, Any]:
         random.seed(self.seed)
+        # "standard": the parameters the detection rules were designed around (the app's dataset).
+        # "shifted": the same 7 typologies, but slower, smaller, partial and noisier — timings and
+        # amounts the rules were NOT tuned to. Used only by the evaluation to measure how much of the
+        # score comes from the generator and the rules sharing assumptions.
+        P = _PROFILES.get(profile, _PROFILES["standard"])
+        # Fixed values (lo == hi) do not draw from the RNG, so "standard" keeps the original sequence.
+        U = lambda key: P[key][0] if P[key][0] == P[key][1] else random.uniform(*P[key])
+        I = lambda key: P[key][0] if P[key][0] == P[key][1] else random.randint(*P[key])
 
         # A new synthetic ledger is a new world: investigations would point at transactions that no
         # longer exist. Clear everything in foreign-key-safe order (children first) — PostgreSQL
@@ -174,11 +206,11 @@ class SyntheticAMLDataGenerator:
         for g in range(num_structuring_groups):
             target_acc = random.choice(account_ids)
             roles.setdefault(target_acc, 'STRUCTURING_TARGET')
-            feeder_accs = random.sample([a for a in account_ids if a != target_acc], min(6, len(account_ids)-1))
+            feeder_accs = random.sample([a for a in account_ids if a != target_acc], min(I("struct_n"), len(account_ids)-1))
             base_time = now - datetime.timedelta(days=random.randint(1, 14))
             for f_acc in feeder_accs:
-                struct_amt = round(random.uniform(45000.0, 49900.0), 2)
-                base_time += datetime.timedelta(minutes=random.randint(15, 90))
+                struct_amt = round(U("struct_amt"), 2)
+                base_time += datetime.timedelta(minutes=I("struct_gap_min"))
                 txn = Transaction(
                     txn_id=f"TXN_FRAUD_{fraud_id_counter:06d}",
                     sender_account_id=f_acc,
@@ -197,14 +229,14 @@ class SyntheticAMLDataGenerator:
         # Topology B: Layering
         num_layering_chains = max(1, target_fraud_txns // 45)
         for c in range(num_layering_chains):
-            chain_length = 5
+            chain_length = I("layer_len")
             chain_accs = random.sample(account_ids, chain_length)
             for _a in chain_accs: roles.setdefault(_a, 'LAYERING_HOP')
             layer_amt = round(random.uniform(50000.0, 150000.0), 2)
             chain_time = now - datetime.timedelta(days=random.randint(1, 20))
             for hop in range(chain_length - 1):
-                chain_time += datetime.timedelta(minutes=random.randint(5, 25))
-                hop_amt = round(layer_amt * (0.98 ** hop), 2)
+                chain_time += datetime.timedelta(minutes=I("layer_gap_min"))
+                hop_amt = round(layer_amt * (U("layer_keep") ** hop), 2)
                 txn = Transaction(
                     txn_id=f"TXN_FRAUD_{fraud_id_counter:06d}",
                     sender_account_id=chain_accs[hop],
@@ -248,11 +280,11 @@ class SyntheticAMLDataGenerator:
                 txn_id=f"TXN_FRAUD_{fraud_id_counter:06d}",
                 sender_account_id=mule_acc,
                 receiver_account_id=drain_acc,
-                amount=round(mule_amt * 0.97, 2),
+                amount=round(mule_amt * U("mule_drain"), 2),
                 currency="INR",
                 txn_type="WIRE",
                 channel="ONLINE",
-                timestamp=mule_time + datetime.timedelta(minutes=random.randint(10, 45)),
+                timestamp=mule_time + datetime.timedelta(minutes=I("mule_delay_min")),
                 is_fraud_injected=True,
                 fraud_pattern_type="MULE_ACCOUNT"
             )
@@ -265,8 +297,8 @@ class SyntheticAMLDataGenerator:
             v_sender, v_receiver = random.sample(account_ids, 2)
             roles.setdefault(v_sender, 'VELOCITY_SOURCE')
             v_time = now - datetime.timedelta(days=random.randint(1, 7))
-            for burst in range(10):
-                v_time += datetime.timedelta(seconds=random.randint(15, 60))
+            for burst in range(I("vel_n")):
+                v_time += datetime.timedelta(seconds=I("vel_gap_s"))
                 txn = Transaction(
                     txn_id=f"TXN_FRAUD_{fraud_id_counter:06d}",
                     sender_account_id=v_sender,
@@ -287,15 +319,15 @@ class SyntheticAMLDataGenerator:
         for fi in range(num_fanins):
             collector_acc = random.choice(account_ids)
             roles.setdefault(collector_acc, 'FAN_IN_COLLECTOR')
-            feeders = random.sample([a for a in account_ids if a != collector_acc], 8)
+            feeders = random.sample([a for a in account_ids if a != collector_acc], I("fan_n"))
             fi_time = now - datetime.timedelta(days=random.randint(1, 12))
             for f_acc in feeders:
-                fi_time += datetime.timedelta(minutes=random.randint(10, 30))
+                fi_time += datetime.timedelta(minutes=I("fanin_gap_min"))
                 txn = Transaction(
                     txn_id=f"TXN_FRAUD_{fraud_id_counter:06d}",
                     sender_account_id=f_acc,
                     receiver_account_id=collector_acc,
-                    amount=round(random.uniform(8000.0, 14000.0), 2),
+                    amount=round(U("fanin_amt"), 2),
                     currency="INR",
                     txn_type="WIRE",
                     channel="ONLINE",
@@ -311,15 +343,15 @@ class SyntheticAMLDataGenerator:
         for fo in range(num_fanouts):
             disperser_acc = random.choice(account_ids)
             roles.setdefault(disperser_acc, 'FAN_OUT_DISPERSER')
-            recipients = random.sample([a for a in account_ids if a != disperser_acc], 8)
+            recipients = random.sample([a for a in account_ids if a != disperser_acc], I("fan_n"))
             fo_time = now - datetime.timedelta(days=random.randint(1, 15))
             for r_acc in recipients:
-                fo_time += datetime.timedelta(minutes=random.randint(5, 20))
+                fo_time += datetime.timedelta(minutes=I("fanout_gap_min"))
                 txn = Transaction(
                     txn_id=f"TXN_FRAUD_{fraud_id_counter:06d}",
                     sender_account_id=disperser_acc,
                     receiver_account_id=r_acc,
-                    amount=round(random.uniform(4500.0, 9200.0), 2),
+                    amount=round(U("fanout_amt"), 2),
                     currency="INR",
                     txn_type="WIRE",
                     channel="ONLINE",
@@ -333,19 +365,19 @@ class SyntheticAMLDataGenerator:
         # Topology G: Cycle Loops
         num_cycles = max(1, target_fraud_txns // 60)
         for cy in range(num_cycles):
-            cycle_nodes = random.sample(account_ids, 4)
+            cycle_nodes = random.sample(account_ids, I("cycle_len"))
             for _a in cycle_nodes: roles.setdefault(_a, 'CYCLE_NODE')
             cy_time = now - datetime.timedelta(days=random.randint(1, 18))
             cy_amt = round(random.uniform(40000.0, 80000.0), 2)
             for idx in range(len(cycle_nodes)):
-                cy_time += datetime.timedelta(minutes=random.randint(10, 30))
+                cy_time += datetime.timedelta(minutes=I("cycle_gap_min"))
                 sender = cycle_nodes[idx]
                 receiver = cycle_nodes[(idx + 1) % len(cycle_nodes)]
                 txn = Transaction(
                     txn_id=f"TXN_FRAUD_{fraud_id_counter:06d}",
                     sender_account_id=sender,
                     receiver_account_id=receiver,
-                    amount=round(cy_amt * (0.99 ** idx), 2),
+                    amount=round(cy_amt * (U("cycle_keep") ** idx), 2),
                     currency="INR",
                     txn_type="WIRE",
                     channel="ONLINE",
@@ -362,14 +394,14 @@ class SyntheticAMLDataGenerator:
         for um in range(num_upi_mules):
             mule_acc = random.choice(account_ids)
             others = [a for a in account_ids if a != mule_acc]
-            victims = random.sample(others, min(random.randint(6, 10), len(others)))
+            victims = random.sample(others, min(I("upi_n"), len(others)))
             onward = random.sample([a for a in others if a not in victims], 2)
             roles.setdefault(mule_acc, 'UPI_MULE')
             for _a in onward: roles.setdefault(_a, 'UPI_ONWARD_MULE')
             um_time = now - datetime.timedelta(days=random.randint(1, 10))
             collected = 0.0
             for v_acc in victims:
-                um_time += datetime.timedelta(minutes=random.randint(3, 40))
+                um_time += datetime.timedelta(minutes=I("upi_gap_min"))
                 amt = round(random.uniform(2000.0, 25000.0), 2)
                 collected += amt
                 transactions.append(Transaction(
@@ -385,9 +417,9 @@ class SyntheticAMLDataGenerator:
                     fraud_pattern_type="UPI_MULE_CHAIN"
                 ))
                 fraud_id_counter += 1
-            drain_total = collected * 0.95
+            drain_total = collected * U("upi_drain")
             for k, o_acc in enumerate(onward):
-                um_time += datetime.timedelta(minutes=random.randint(2, 15))
+                um_time += datetime.timedelta(minutes=I("upi_drain_gap_min"))
                 transactions.append(Transaction(
                     txn_id=f"TXN_FRAUD_{fraud_id_counter:06d}",
                     sender_account_id=mule_acc,

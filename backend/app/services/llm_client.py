@@ -166,6 +166,18 @@ stats = _Stats()
 
 
 @contextlib.contextmanager
+def background_priority():
+    """Mark LLM calls on this thread as background work (the auto-investigator). Background calls
+    wait less, and leave part of each model's daily quota for the investigator's own questions."""
+    prev = getattr(_local, "background", False)
+    _local.background = True
+    try:
+        yield
+    finally:
+        _local.background = prev
+
+
+@contextlib.contextmanager
 def llm_off():
     """Turn the LLM off for this thread (e.g. evaluation runs, so they don't use the daily quota)."""
     prev = getattr(_local, "disabled", False)
@@ -176,23 +188,134 @@ def llm_off():
         _local.disabled = prev
 
 
+def _parse_reset(value: Optional[str]) -> float:
+    """Groq reset headers look like '7.66s', '2m59.56s' or '1h2m3s'. Returns seconds."""
+    if not value:
+        return 0.0
+    total = 0.0
+    for num, unit in re.findall(r"([\d.]+)(ms|h|m|s)", value):
+        total += float(num) * {"h": 3600, "m": 60, "s": 1, "ms": 0.001}[unit]
+    return total
+
+
+class _ModelGate:
+    """What we know about one model's free-tier limits, kept up to date from the provider's
+    x-ratelimit-* headers. Groq counts limits per model, so each model has its own gate."""
+
+    def __init__(self, model: str):
+        self.model = model
+        self.lock = threading.Lock()
+        self.tpm_limit = settings.LLM_TOKENS_PER_MINUTE
+        self.tpm_remaining: Optional[float] = None
+        self.tpm_reset_at = 0.0
+        self.rpd_remaining: Optional[int] = None
+        self.rpd_limit: Optional[int] = None
+        self.blocked_until = 0.0
+        self.blocked_reason = ""
+        self.window: List[tuple] = []      # (time, tokens) we sent in the last minute
+        self.day = datetime.date.today()
+        self.day_tokens = 0
+        self.day_requests = 0
+
+    def _roll_day(self) -> None:
+        today = datetime.date.today()
+        if today != self.day:
+            self.day, self.day_tokens, self.day_requests = today, 0, 0
+
+    def wait_needed(self, estimate: int, background: bool) -> Optional[float]:
+        """Seconds to wait before a call of ``estimate`` tokens fits, or None if it can't today."""
+        with self.lock:
+            self._roll_day()
+            now = time.time()
+            if now < self.blocked_until:
+                left = self.blocked_until - now
+                return left if left <= 60 else None
+            if settings.LLM_DAILY_TOKENS_PER_MODEL and self.day_tokens + estimate > settings.LLM_DAILY_TOKENS_PER_MODEL:
+                return None
+            if self.rpd_remaining is not None and self.rpd_limit:
+                # Background investigations leave a reserve for the investigator's own questions.
+                reserve = int(self.rpd_limit * settings.LLM_INTERACTIVE_RESERVE) if background else 0
+                if self.rpd_remaining <= reserve:
+                    return None
+            # Per-minute tokens: trust the provider's number when we have a fresh one.
+            if self.tpm_remaining is not None and now < self.tpm_reset_at:
+                if self.tpm_remaining >= estimate:
+                    return 0.0
+                return max(0.0, self.tpm_reset_at - now) + 0.2
+            # Otherwise our own sliding window.
+            self.window = [(t, n) for t, n in self.window if now - t < 60]
+            used = sum(n for _, n in self.window)
+            if not self.tpm_limit or used + estimate <= self.tpm_limit * 0.9 or not self.window:
+                return 0.0
+            return self.window[0][0] + 60 - now + 0.2
+
+    def reserve(self, estimate: int) -> None:
+        with self.lock:
+            self.window.append((time.time(), estimate))
+            if self.tpm_remaining is not None:
+                self.tpm_remaining -= estimate
+
+    def settle(self, estimate: int, actual: int) -> None:
+        with self.lock:
+            self._roll_day()
+            self.day_tokens += actual
+            self.day_requests += 1
+            for i in range(len(self.window) - 1, -1, -1):
+                if self.window[i][1] == estimate:
+                    self.window[i] = (self.window[i][0], actual)
+                    break
+
+    def update_from_headers(self, headers: Any) -> None:
+        with self.lock:
+            now = time.time()
+            try:
+                if headers.get("x-ratelimit-remaining-tokens") is not None:
+                    self.tpm_remaining = float(headers["x-ratelimit-remaining-tokens"])
+                    self.tpm_reset_at = now + (_parse_reset(headers.get("x-ratelimit-reset-tokens")) or 60.0)
+                if headers.get("x-ratelimit-limit-tokens"):
+                    self.tpm_limit = int(float(headers["x-ratelimit-limit-tokens"]))
+                if headers.get("x-ratelimit-remaining-requests") is not None:
+                    self.rpd_remaining = int(float(headers["x-ratelimit-remaining-requests"]))
+                if headers.get("x-ratelimit-limit-requests"):
+                    self.rpd_limit = int(float(headers["x-ratelimit-limit-requests"]))
+            except (TypeError, ValueError):
+                pass
+
+    def block(self, seconds: float, reason: str) -> None:
+        with self.lock:
+            self.blocked_until = max(self.blocked_until, time.time() + seconds)
+            self.blocked_reason = reason
+
+    def snapshot(self) -> Dict[str, Any]:
+        with self.lock:
+            self._roll_day()
+            return {"model": self.model, "tokens_today": self.day_tokens, "requests_today": self.day_requests,
+                    "requests_left_today": self.rpd_remaining, "tokens_left_this_minute": self.tpm_remaining,
+                    "paused_for_s": max(0, int(self.blocked_until - time.time())),
+                    "paused_reason": self.blocked_reason if time.time() < self.blocked_until else ""}
+
+
 class _Budget:
-    """Daily token budget + cool-down after rate limiting, so a free-tier key degrades gracefully."""
+    """Process-wide daily token budget across all models + one gate per model."""
 
     def __init__(self):
         self.lock = threading.Lock()
         self.day = datetime.date.today()
         self.used = 0
-        self.cooldown_until = 0.0
-        self.window: list = []
+        self.gates: Dict[str, _ModelGate] = {}
+        self.slots = threading.BoundedSemaphore(max(1, settings.LLM_CONCURRENCY))
+
+    def gate(self, model: str) -> _ModelGate:
+        with self.lock:
+            if model not in self.gates:
+                self.gates[model] = _ModelGate(model)
+            return self.gates[model]
 
     def check(self) -> Optional[str]:
         with self.lock:
             today = datetime.date.today()
             if today != self.day:
                 self.day, self.used = today, 0
-            if time.time() < self.cooldown_until:
-                return f"rate-limited; paused for {int(self.cooldown_until - time.time())}s"
             limit = settings.LLM_DAILY_TOKEN_BUDGET
             if limit and self.used >= limit:
                 return f"daily token budget of {limit} reached"
@@ -201,31 +324,13 @@ class _Budget:
     def spend(self, tokens: int) -> None:
         with self.lock:
             self.used += tokens
-            self.window.append((time.time(), tokens))
-
-    def pace(self) -> None:
-        """Wait (up to 60s) if the last minute's tokens are close to the provider's per-minute limit."""
-        limit = settings.LLM_TOKENS_PER_MINUTE
-        if not limit:
-            return
-        for _ in range(60):
-            with self.lock:
-                now = time.time()
-                self.window = [(t, n) for t, n in self.window if now - t < 60]
-                used = sum(n for _, n in self.window)
-                wait = (self.window[0][0] + 60 - now) if (used >= limit * 0.75 and self.window) else 0
-            if wait <= 0:
-                return
-            time.sleep(min(wait, 5))
-
-    def rate_limited(self, seconds: Optional[float] = None) -> None:
-        with self.lock:
-            self.cooldown_until = time.time() + (settings.LLM_COOLDOWN_S if seconds is None else seconds)
 
     def snapshot(self) -> Dict[str, Any]:
         with self.lock:
-            return {"tokens_used_today": self.used, "daily_token_budget": settings.LLM_DAILY_TOKEN_BUDGET,
-                    "paused": time.time() < self.cooldown_until}
+            gates = list(self.gates.values())
+        models = [g.snapshot() for g in gates]
+        return {"tokens_used_today": self.used, "daily_token_budget": settings.LLM_DAILY_TOKEN_BUDGET,
+                "paused": bool(models) and all(m["paused_for_s"] > 0 for m in models), "models": models}
 
 
 budget = _Budget()
@@ -244,6 +349,7 @@ class LLMClient:
     def __init__(self):
         self.provider = settings.llm_provider
         self.model = settings.llm_model
+        self.fast_model = settings.llm_fast_model or self.model
         self.base_url = settings.llm_base_url.rstrip("/") if settings.llm_base_url else ""
         self.api_key = settings.llm_api_key
         self._cache: "OrderedDict[str, Any]" = OrderedDict()
@@ -276,60 +382,118 @@ class LLMClient:
     def describe(self) -> Dict[str, Any]:
         on = self.configured
         return {"enabled": on, "provider": self.provider if on else "mock",
-                "model": self.model if on else None, "masks_pii": self.masks_pii if on else None,
+                "model": self.model if on else None, "fast_model": self.fast_model if on else None,
+                "masks_pii": self.masks_pii if on else None,
                 **stats.snapshot(), **budget.snapshot()}
 
+    # ---- model routing
+    def _candidates(self, tier: str) -> List[str]:
+        """Strong work (reasoning, STR drafting, copilot) prefers the main model; quick work (plan,
+        hypotheses, briefings, document fields) prefers the fast model. Each falls over to the other,
+        because the provider counts limits per model."""
+        first, second = (self.model, self.fast_model) if tier == "strong" else (self.fast_model, self.model)
+        return [first] if first == second else [first, second]
+
+    def _pick_model(self, tier: str, estimate: int) -> tuple:
+        """Returns (model, seconds_to_wait) or raises LLMUnavailable when no model can take the call."""
+        background = getattr(_local, "background", False)
+        max_wait = settings.LLM_MAX_WAIT_BACKGROUND_S if background else settings.LLM_MAX_WAIT_INTERACTIVE_S
+        options = []
+        for m in self._candidates(tier):
+            w = budget.gate(m).wait_needed(estimate, background)
+            if w is not None:
+                options.append((w, m))
+        if not options:
+            reasons = [budget.gate(m).blocked_reason for m in self._candidates(tier)]
+            why = next((r for r in reasons if r), "daily quota used up")
+            raise LLMUnavailable(f"rate-limited; {why}")
+        wait, model = min(options)
+        if wait > max_wait:
+            raise LLMUnavailable(f"rate-limited; next free slot in {int(wait)}s")
+        return model, wait
+
     # ---- low-level HTTP
-    def _post(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        if self.model.startswith("openai/gpt-oss"):
-            # Reasoning models: keep the hidden reasoning short and out of the answer.
-            payload = {**payload, "reasoning_effort": "low", "include_reasoning": False}
-        budget.pace()
-        headers = {"Content-Type": "application/json"}
-        if self.api_key:
-            headers["Authorization"] = f"Bearer {self.api_key}"
+    def _post(self, payload: Dict[str, Any], tier: str = "strong") -> Dict[str, Any]:
+        """Send one chat request through the per-model gates. Picks the model, waits for its
+        per-minute window if needed, and on HTTP 429 switches to the other model."""
+        estimate = _estimate_tokens(payload)
+        tried: List[str] = []
         last_exc: Optional[Exception] = None
-        for attempt in range(settings.LLM_MAX_RETRIES + 1):
-            try:
-                r = httpx.post(f"{self.base_url}/chat/completions", json=payload, headers=headers,
-                               timeout=settings.LLM_TIMEOUT_S)
+        with budget.slots:  # at most LLM_CONCURRENCY calls in flight across all investigations
+            for attempt in range(settings.LLM_MAX_RETRIES + 2):
+                model, wait = self._pick_model(tier, estimate)
+                if wait > 0:
+                    time.sleep(wait)
+                    model, wait = self._pick_model(tier, estimate)
+                    if wait > 0.5:
+                        time.sleep(wait)
+                gate = budget.gate(model)
+                body = {**payload, "model": model}
+                if model.startswith("openai/gpt-oss"):
+                    # Reasoning models: keep the hidden reasoning short and out of the answer.
+                    body.update(reasoning_effort="low", include_reasoning=False)
+                headers = {"Content-Type": "application/json"}
+                if self.api_key:
+                    headers["Authorization"] = f"Bearer {self.api_key}"
+                gate.reserve(estimate)
+                tried.append(model)
+                try:
+                    r = httpx.post(f"{self.base_url}/chat/completions", json=body, headers=headers,
+                                   timeout=settings.LLM_TIMEOUT_S)
+                except Exception as exc:  # network error / timeout
+                    gate.settle(estimate, 0)
+                    last_exc = exc
+                    time.sleep(min(2 ** attempt, 8))
+                    continue
+                gate.update_from_headers(r.headers)
                 if r.status_code == 429:
+                    gate.settle(estimate, 0)
                     try:
                         retry_after = float(r.headers.get("retry-after") or 0)
                     except ValueError:
                         retry_after = 0.0
-                    if 0 < retry_after <= 30 and attempt < settings.LLM_MAX_RETRIES:
-                        time.sleep(retry_after + 0.5)  # per-minute limit: wait as long as the provider asks
-                        continue
-                    budget.rate_limited(min(max(retry_after, 20.0), float(settings.LLM_COOLDOWN_S)))
-                    raise LLMUnavailable("HTTP 429 rate limited")
+                    text = r.text.lower()
+                    if "per day" in text or "(tpd)" in text or "(rpd)" in text:
+                        gate.block(max(retry_after, 600.0), "daily limit reached on " + model)
+                    else:
+                        gate.block(max(retry_after, 2.0), "per-minute limit on " + model)
+                    last_exc = LLMUnavailable(f"HTTP 429 rate limited ({model})")
+                    continue  # _pick_model now prefers the other model, or waits for this one
                 if r.status_code >= 500:
-                    raise LLMUnavailable(f"HTTP {r.status_code}")
+                    gate.settle(estimate, 0)
+                    last_exc = LLMUnavailable(f"HTTP {r.status_code}")
+                    time.sleep(min(2 ** attempt, 8))
+                    continue
                 if r.status_code >= 400:
                     # Wrong model name, bad key, unsupported parameter...: retrying won't help.
+                    gate.settle(estimate, 0)
                     detail = r.text[:300]
                     logger.error("LLM provider rejected the request (HTTP %s, model %s): %s",
-                                 r.status_code, self.model, detail)
-                    if r.status_code in (401, 403, 404):
-                        budget.rate_limited(600)  # stop hammering a misconfigured provider for 10 minutes
-                    raise _ConfigError(f"HTTP {r.status_code}: {detail}")
-                return r.json()
-            except _ConfigError as exc:
-                raise LLMUnavailable(str(exc)) from exc
-            except Exception as exc:  # network, timeout, 4xx/5xx
-                last_exc = exc
-                if "429" in str(exc):
-                    break
-                time.sleep(min(2 ** attempt, 8) if attempt < settings.LLM_MAX_RETRIES else 0)
-        raise LLMUnavailable(str(last_exc))
+                                 r.status_code, model, detail)
+                    if r.status_code == 404:  # this model is gone or misspelled: try the other one
+                        gate.block(600, f"model {model} not found")
+                        last_exc = LLMUnavailable(f"HTTP 404: {detail}")
+                        if any(budget.gate(m).wait_needed(estimate, False) is not None
+                               for m in self._candidates(tier) if m != model):
+                            continue
+                    if r.status_code in (401, 403, 404):  # bad key or no model left: stop for 10 minutes
+                        for m in self._candidates(tier):
+                            budget.gate(m).block(600, f"HTTP {r.status_code} from provider")
+                    raise LLMUnavailable(f"HTTP {r.status_code}: {detail}")
+                data = r.json()
+                gate.settle(estimate, int((data.get("usage") or {}).get("total_tokens") or 0))
+                data["_model"] = model
+                return data
+        raise LLMUnavailable(str(last_exc) if last_exc else "LLM unavailable")
 
     # ---- JSON completion
     def complete_json(self, *, agent: str, system: str, user: str, schema: Type[BaseModel],
-                      names: Optional[List[str]] = None, temperature: Optional[float] = None) -> BaseModel:
+                      names: Optional[List[str]] = None, temperature: Optional[float] = None,
+                      tier: str = "fast", max_tokens: Optional[int] = None) -> BaseModel:
         """Ask for one JSON object matching ``schema``. Raises LLMUnavailable on any failure
         (the caller then uses its deterministic fallback). Never returns unvalidated data."""
         started = time.time()
-        entry = {"agent": agent, "provider": self.provider, "model": self.model, "status": "fallback",
+        entry = {"agent": agent, "provider": self.provider, "model": self._candidates(tier)[0], "status": "fallback",
                  "masked_pii": False}
         if not self.enabled:
             entry["reason"] = "no LLM configured"
@@ -345,7 +509,7 @@ class LLMClient:
         sys_text = f"{system}\n\n{DATA_RULES}"
         user_text = masker.mask(user) if masker else user
         entry["masked_pii"] = bool(masker)
-        entry["prompt_sha256"] = hashlib.sha256(f"{self.model}\n{sys_text}\n{user_text}".encode()).hexdigest()
+        entry["prompt_sha256"] = hashlib.sha256(f"{tier}\n{sys_text}\n{user_text}".encode()).hexdigest()
 
         cached = self._cache_get(entry["prompt_sha256"])
         if cached is not None:
@@ -358,11 +522,12 @@ class LLMClient:
         try:
             for attempt in range(2):  # one repair attempt after a validation failure
                 data = self._post({
-                    "model": self.model, "messages": messages,
+                    "messages": messages,
                     "temperature": settings.LLM_TEMPERATURE if temperature is None else temperature,
-                    "max_tokens": settings.LLM_MAX_TOKENS,
+                    "max_tokens": max_tokens or settings.LLM_MAX_TOKENS,
                     "response_format": {"type": "json_object"},
-                })
+                }, tier=tier)
+                entry["model"] = data.get("_model", entry["model"])
                 used_now = int((data.get("usage") or {}).get("total_tokens") or 0)
                 tokens += used_now
                 budget.spend(used_now)
@@ -392,6 +557,7 @@ class LLMClient:
         """OpenAI-style tool-calling loop. Returns {"answer", "tool_calls": [...]} or raises LLMUnavailable."""
         started = time.time()
         entry = {"agent": agent, "provider": self.provider, "model": self.model, "status": "fallback"}
+        tier = "strong"
         if not self.enabled:
             entry["reason"] = "no LLM configured"
             _record(entry)
@@ -411,8 +577,9 @@ class LLMClient:
         tokens = 0
         try:
             for _ in range(max_tool_calls + 1):
-                data = self._post({"model": self.model, "messages": messages, "tools": tools, "tool_choice": "auto",
-                                   "temperature": 0.1, "max_tokens": settings.LLM_MAX_TOKENS})
+                data = self._post({"messages": messages, "tools": tools, "tool_choice": "auto",
+                                   "temperature": 0.1, "max_tokens": settings.LLM_MAX_TOKENS}, tier=tier)
+                entry["model"] = data.get("_model", entry["model"])
                 used_now = int((data.get("usage") or {}).get("total_tokens") or 0)
                 tokens += used_now
                 budget.spend(used_now)
@@ -463,6 +630,15 @@ class LLMClient:
             self._cache.move_to_end(key)
             while len(self._cache) > 512:
                 self._cache.popitem(last=False)
+
+
+def _estimate_tokens(payload: Dict[str, Any]) -> int:
+    """Rough upper estimate of what the provider will count for this call: prompt (about 4 characters
+    per token) plus the expected answer. Used only for pacing; the real count comes back in ``usage``."""
+    chars = sum(len(json.dumps(m.get("content") or "", ensure_ascii=False)) for m in payload.get("messages", []))
+    chars += len(json.dumps(payload.get("tools") or [], ensure_ascii=False))
+    answer = min(int(payload.get("max_tokens") or 1024), 900)
+    return int(chars / 3.6) + answer + 100
 
 
 def _strip_fences(text: str) -> str:

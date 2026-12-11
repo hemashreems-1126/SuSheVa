@@ -24,7 +24,7 @@ from sqlalchemy import func
 from app.config import settings
 from app.db.models import Alert, AuditLog, InvestigationCase
 from app.db.session import SessionLocal
-from app.services.llm_client import llm_client
+from app.services.llm_client import background_priority, llm_client
 
 logger = logging.getLogger(__name__)
 
@@ -165,8 +165,9 @@ class AutoInvestigator:
         t0 = time.time()
         try:
             case_id = f"CASE_{uuid.uuid4().hex[:8].upper()}"
-            execute_investigation_case(case_id, alert_id, planner)
-            self._brief(case_id)
+            with background_priority():  # leaves part of the daily quota for the investigator
+                execute_investigation_case(case_id, alert_id, planner)
+                self._brief(case_id)
             self.state["investigated"] += 1
             logger.info("AI investigated %s in %.1fs (%s planner)", alert_id, time.time() - t0, planner)
             return True
