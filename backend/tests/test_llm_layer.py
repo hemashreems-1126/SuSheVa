@@ -121,6 +121,7 @@ def test_server_errors_raise_unavailable(live_client, monkeypatch):
 
 def test_private_custom_model_is_not_masked(monkeypatch):
     monkeypatch.setattr(settings, "LLM_PROVIDER", "openai_compatible")
+    monkeypatch.setattr(settings, "USE_MOCK_LLM", False)
     monkeypatch.setattr(settings, "LLM_BASE_URL", "http://localhost:11434/v1")
     monkeypatch.setattr(settings, "LLM_MASK_PII", "auto")
     client = LLMClient()

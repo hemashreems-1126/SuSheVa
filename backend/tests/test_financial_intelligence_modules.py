@@ -49,6 +49,7 @@ def _seed_controlled_flow_scenario(tag: str = "T1"):
                 ))
             if not db.query(Account).filter(Account.account_id == a).first():
                 db.add(Account(account_id=a, customer_id=cid, account_type="CHECKING", balance=0.0, currency="INR"))
+        db.flush()  # accounts must exist before transactions reference them (PostgreSQL enforces the foreign keys)
 
         txns = [
             # Originating fraud transfer: 100,000.00 INR

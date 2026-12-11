@@ -1,21 +1,32 @@
-# 🛡️ SentinelGraph
+# 🛡️ SentinelGraph · AI-first edition
 
-**An India-first AML investigation assistant whose AI has to prove every claim it makes, and which decides whether a Suspicious Transaction Report is worth filing.**
+**An India-first AML investigation desk for Susheva Bank. AI agents investigate every alert end to end; the investigator only reviews. And the AI still has to prove every claim it makes.**
 
-[![CI](https://github.com/hemashreems-1126/sentinelgraph-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/hemashreems-1126/sentinelgraph-ai/actions/workflows/ci.yml)
+[![CI](https://github.com/hemashreems-1126/sentinelgraph-ai-agentic/actions/workflows/ci.yml/badge.svg)](https://github.com/hemashreems-1126/sentinelgraph-ai-agentic/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
-![LangGraph](https://img.shields.io/badge/LangGraph-multi--agent-FF6B6B)
+![LangGraph](https://img.shields.io/badge/LangGraph-15%20agents-FF6B6B)
+![Groq](https://img.shields.io/badge/LLM-Groq%20%7C%20any%20OpenAI--compatible-F55036)
 ![React](https://img.shields.io/badge/React%20%2B%20TypeScript-61DAFB?logo=react&logoColor=black)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL%20%7C%20SQLite-336791?logo=postgresql&logoColor=white)
 
-[![Live Demo](https://img.shields.io/badge/🚀%20Live%20Web%20Application-Click%20Here%20to%20Open-4F46E5?style=for-the-badge&logo=render&logoColor=white)](https://sentinelgraph-frontend.onrender.com)
-[![API Docs](https://img.shields.io/badge/📑%20Backend%20API-Swagger%20Docs-009688?style=for-the-badge&logo=fastapi&logoColor=white)](https://sentinelgraph-backend-yeci.onrender.com/docs)
-(free hosting — the first request can take ~1 minute while the server wakes up)
+> This repository is the **AI-first edition**. The original release lives at
+> [hemashreems-1126/sentinelgraph-ai](https://github.com/hemashreems-1126/sentinelgraph-ai) and is unchanged.
+> Same dataset, same 7 AML patterns, same 15 agents, same fact checker. What changed is *who does the work*.
 
-![Case summary for a UPI mule account — every fact verified against the ledger](docs/screenshots/str_upi_mule.png)
+![Overview: AI has investigated the alerts; the analyst sees what is waiting](docs/screenshots/overview.jpg)
 
----
+## In one minute
+
+1. A synthetic Indian bank ledger is generated with **7 money-laundering patterns** plus legitimate look-alikes.
+2. Rules and ML models raise **alerts**; triage ranks them.
+3. A background worker sends **every alert** to **15 LangGraph agents**, which plan, gather evidence, map the money,
+   reason with an LLM, score risk, decide *File STR (Tier 1/2/3)* or *Don't file*, and draft the report.
+4. A **deterministic fact checker** re-computes every claim from the ledger. An unproven number locks approval.
+5. The **investigator** opens a finished case, reads the AI briefing, asks the copilot if needed, and clicks
+   **Approve** or **Disagree** (with an AI-suggested reason).
+6. Every agent step, LLM call and human action goes into a **SHA-256 hash chain**. The share of AI vs human steps
+   is measured from that chain, not claimed.
 
 ## The problem
 
@@ -44,60 +55,148 @@ mule network quickly, freeze what is left, and protect the next victims.
 
 ---
 
-## How it works
+## How it works (from scratch)
 
 ```mermaid
 flowchart LR
-    L[(Ledger<br/>SQLite / Postgres)] --> M[Monitoring<br/>India rules + Isolation Forest]
+    G[(Synthetic ledger<br/>7 patterns + look-alikes)] --> M[Detection<br/>India rules + Isolation Forest/LOF]
     M --> T[Triage]
-    T --> A["LangGraph agents<br/>plan · hypotheses · evidence · graph<br/>behaviour · KYC · screening"]
-    A --> R[Risk score]
-    R --> F["Fact sheet<br/>evidence-linked claims + red flags"]
-    F --> D{"Filing decision<br/>File STR (tier) / No file + memo"}
-    D --> W["Report drafter<br/>LLM may only re-word"]
-    W --> C["Fact checker<br/>recomputes every claim"]
-    C --> H["Hash-chained audit log"]
-    H --> P(["Analyst sign-off<br/>blocked if any claim unverified"])
+    T --> W[[Auto-investigation worker]]
+    W --> A["15 LangGraph agents<br/>(4 use the LLM)"]
+    A --> F["Filing decision<br/>File STR tier / Don't file"]
+    F --> D["STR draft<br/>LLM may only re-word"]
+    D --> C["Fact checker<br/>recomputes every claim"]
+    C --> H["SHA-256 audit chain"]
+    H --> B["AI briefing + copilot"]
+    B --> R(["Investigator: Approve / Disagree<br/>(the ~10% human part)"])
 ```
 
-1. **Detection.** Rules for structuring just under the ₹50,000 PAN threshold, velocity, pass-through, 24-hour fan-in/fan-out and **UPI mule chains**, plus an Isolation Forest.
-2. **Investigation.** LangGraph agents gather the ledger (ground-truth labels are hidden from them), map the money-flow network, detect **time-ordered round trips**, compare behaviour with the account's **own 45-day baseline**, read KYC and run (mock) PEP/sanctions screening.
-3. **Fact sheet.** Ledger rows become claims such as *"The account received ₹78,801.61 in 6 credits from 6 distinct sender accounts"*. Each claim carries the IDs of its records and the assertions to check.
-4. **Filing decision.** Filing needs corroborated red flags such as **first-time payers** (strangers, not regular customers), pass-through, split payments, onward layering, or a dormant/new account. A score alone is not enough. A "don't file" outcome is documented as carefully as a filing.
-5. **Fact checker.** Recomputes every assertion from the cited records only, and rejects any number in the text that is not backed by an assertion, any record that does not exist, and any number in free text. It also scores 5W1H completeness. The analyst's `AGREE` is refused (HTTP 409) until the report is clean.
-6. **Audit.** Every agent step and every analyst action goes into a **SHA-256 hash chain**. Editing, deleting or reordering any entry is detected by `GET /api/audit/verify/{case_id}`.
+### 1. The data: 7 AML patterns
 
-The **LLM is optional** (Groq / LLaMA-3.3). Without a key, every step uses deterministic logic. With a key, the LLM can re-word
-claims and the narrative, but it never decides a number, a score, a filing decision or a fact.
+`backend/app/services/data_generator.py` builds customers, accounts and INR transactions (UPI, IMPS, NEFT, card, cash).
+Criminal networks are injected using seven patterns:
 
-### What the analyst sees
+| # | Pattern | What it looks like |
+|---|---|---|
+| 1 | `STRUCTURING` | Cash split into deposits just under the ₹50,000 PAN-quoting threshold |
+| 2 | `VELOCITY_ABUSE` | A burst of payments in a very short time |
+| 3 | `LAYERING` | Money passed quickly through a chain of accounts to hide its origin |
+| 4 | `FAN_IN_AGGREGATION` | Many senders pay one account within 24 hours |
+| 5 | `FAN_OUT_DISPERSION` | One account pays many within 24 hours |
+| 6 | `CYCLE_TOPOLOGY` | Money leaves and comes back in a loop |
+| 7 | `UPI_MULE_CHAIN` | Scam-victim money hopping through mule accounts over UPI |
 
-The app is built around the analyst's actual job: **open the next case, see the answer and why, approve or disagree.**
+It also creates **legitimate look-alikes** (kirana shops collecting UPI, payroll runs, rent splits, cash businesses),
+so no rule looks perfect. The ground-truth labels are **hidden from the agents** and used only for evaluation.
 
-- **Cases inbox:** most urgent first (Tier 1 → Tier 3 → "don't file"), one line per case saying who, the recommendation and why.
-- **Case summary:** the recommendation, the reasons in plain English, every fact with a ✓ verified mark, and where the money went. **Approve** and **Disagree** are one click away; a disagreement asks only "should / shouldn't be filed" or "a fact is wrong", plus a reason.
-- **Technical details** (agent steps, evidence, hypotheses, risk score, audit chain) are one click further, for reviewers and auditors.
-- **Fast review loop:** "Start reviewing (N waiting)" opens the most urgent case; **Next case →** jumps to the next one. Keyboard: **A** approve, **D** disagree, **N** next case.
-- **No silent failures:** if the server is asleep (free hosting), the app shows "Waking up the server…" and retries for up to 3 minutes before switching to a clearly labelled read-only offline snapshot. Writes never pretend to succeed.
-- Demo-only actions (generate data, re-rank, choose the investigation plan) live on a separate **Demo controls** page.
+### 2. Detection and triage
 
-| Cases inbox | Case summary (UPI mule, file STR) |
+India-specific rules (structuring, velocity, pass-through, fan-in/out, UPI mule chains) plus Isolation Forest / LOF
+anomaly models raise alerts (`services/monitor.py`, `services/anomaly_engine.py`); `services/triage.py` ranks them.
+
+### 3. The 15 agents (unchanged)
+
+`backend/app/agents/workflow.py`, in order:
+
+| # | Agent | Job | Uses the LLM? |
+|---|---|---|---|
+| 1 | Supervisor | Starts and routes the investigation (can loop back for more evidence) | – |
+| 2 | Planner | Writes the investigation plan for this alert | **Yes** |
+| 3 | Hypothesis | Competing explanations: suspicious *and* legitimate | **Yes** |
+| 4 | Evidence retrieval | Pulls the ledger rows | – |
+| 5 | Graph relationship | Maps who paid whom (2 hops), cycles, watchlist paths | – |
+| 6 | Behaviour analysis | Compares with the account's own 45-day baseline | – |
+| 7 | Document analysis | Reads KYC profile and notes | – |
+| 8 | External intelligence | PEP / sanctions screening (mock feed) | – |
+| 9 | Case assembly | Combines all findings | – |
+| 10 | Reasoning | Tests each hypothesis against the evidence | **Yes** |
+| 11 | Risk scoring | Deterministic weighted score (ranking only) | – |
+| 12 | Filing decision | *File STR Tier 1/2/3* or *Don't file* + written reasons | – |
+| 13 | Report drafter | STR or closure memo (LLM may only re-word verified claims) | **Yes** |
+| 14 | Fact checker | Recomputes every claim from the ledger; blocks approval if any fails | – (by design) |
+| 15 | Auditing | SHA-256 hash-chains every step | – (by design) |
+
+Agents without the LLM are still AI/automation: rules, statistics, graph analysis and ML. The fact checker and the audit
+chain stay deterministic on purpose: an AI must not grade its own homework.
+
+## AI does ~90% of the work, the human ~10%
+
+| Work | Who does it now |
 |---|---|
-| ![](docs/screenshots/cases_inbox.png) | ![](docs/screenshots/str_upi_mule.png) |
+| Notice the alert, triage it, start the investigation | **AI**: background worker (`services/automation.py`), highest priority first |
+| Plan, hypotheses, evidence, money trail, reasoning, risk, filing decision, STR draft | **AI**: the 15 agents, with the LLM in 4 of them |
+| Check every number in the report | **AI**: deterministic fact checker |
+| Explain the case in plain English | **AI**: briefing written only from verified facts |
+| Answer the analyst's questions | **AI**: tool-calling copilot over the case's data |
+| Read uploaded documents (GSTIN, PAN, dates, amounts) | **AI**: document reading (PDF text, OCR if installed, LLM) |
+| Suggest reasons to disagree | **AI** |
+| Work out the STR deadline (7 working days) | **AI** |
+| **Approve or disagree; Principal Officer signs off STRs** | **Human** |
 
-| "Don't file" with written reasons | Hash-chained audit trail |
+**How the split is measured, not claimed:** each agent step, LLM call and human action is one entry in the case's
+SHA-256 audit chain. Entries written by a compliance officer count as human; everything else counts as AI.
+The Overview page and each case's Audit tab show the result (`GET /api/automation/ai-share`).
+A freshly investigated case is 100% AI until someone reviews it; a reviewed case is typically around 95% AI,
+because one approval is one entry among roughly 20.
+
+## The language model: Groq, or your own model
+
+All LLM calls go through one client (`backend/app/services/llm_client.py`):
+
+| Setting | Groq (default) | Your own / custom model | No LLM |
+|---|---|---|---|
+| `LLM_PROVIDER` | `groq` | `openai_compatible` | `mock` |
+| `LLM_API_KEY` | your Groq key | optional | – |
+| `LLM_BASE_URL` | (automatic) | e.g. `http://localhost:11434/v1` (Ollama), vLLM, LM Studio, a bank-hosted fine-tuned model | – |
+| `LLM_MODEL` | `llama-3.3-70b-versatile` | e.g. `llama3.1` | – |
+
+Guardrails:
+
+- **Validated JSON only.** Every answer must match a Pydantic schema; one repair attempt, then the original
+  deterministic logic takes over (`mode: fallback`). The app never breaks because the LLM is down.
+- **Numbers can't change.** The drafter, briefing and copilot are checked: a number not present in the verified
+  facts or tool results means the AI text is discarded.
+- **Privacy.** Customer names, PAN, phones, e-mails and account IDs are masked before data goes to an external API,
+  and un-masked in the answer. A model on localhost or a private network is not masked (`LLM_MASK_PII=auto`).
+  This is also why banks may prefer a self-hosted custom model: data never leaves the bank.
+- **Prompt-injection defence.** Transaction remarks, KYC notes and documents are fenced as untrusted data;
+  the model is told never to follow instructions inside them.
+- **Cost control.** Daily token budget (`LLM_DAILY_TOKEN_BUDGET`, default 90k ≈ Groq's free tier) and a cool-down after
+  rate limiting. When exhausted, the worker keeps going with the fallback logic and the UI says so.
+- **Audited.** Every LLM call (agent, provider, model, prompt hash, tokens, latency, ok/fallback) is an audit-chain entry.
+
+Without any key, everything still works with the built-in logic, and the UI labels that content "Built-in logic"
+instead of "Written by AI". The screenshots in this README were taken in that mode.
+
+## What the investigator sees
+
+Seven items in the sidebar: **Overview · Cases · Alerts · Reports & FIU · Audit Trail · Evaluation · Demo controls**,
+plus a search bar for accounts, customers and transactions.
+
+Each case opens a workspace with the **live 15-agent pipeline** and six tabs:
+**Summary · Money trail · Linked cases · Documents · STR draft · Audit**, plus the **copilot** side panel.
+Keyboard: **A** approve · **D** disagree · **N** next case · **C** copilot.
+
+| Review inbox (AI-finished cases, most urgent first) | Case summary: briefing, verified facts, risk, hypotheses |
 |---|---|
-| ![](docs/screenshots/no_file_memo.png) | ![](docs/screenshots/audit_chain.png) |
+| ![](docs/screenshots/cases_inbox.jpg) | ![](docs/screenshots/case_summary.jpg) |
 
-| Money-flow network | Disagree in two clicks |
+| Money trail: who paid whom, where it went, loops, timeline | Audit chain + AI vs human share |
 |---|---|
-| ![](docs/screenshots/evidence_graph.png) | ![](docs/screenshots/disagree.png) |
+| ![](docs/screenshots/money_trail.jpg) | ![](docs/screenshots/audit_chain.jpg) |
 
----
+| Copilot (answers from tools, with citations) | Disagree in one click, with suggested reasons |
+|---|---|
+| ![](docs/screenshots/copilot.jpg) | ![](docs/screenshots/disagree.jpg) |
+
+Where the old pages went: Fund Flow + Network Intel → *Money trail* tab · Cross-Case → *Linked cases* tab ·
+Evidence Vault → *Documents* tab · Transactions + Entity Explorer → *Search* · Risk & ML → *Evaluation › Models* ·
+Fund Recovery removed (lien marking runs through I4C's CFCFRMS and bank fraud cells, not the AML/STR desk) ·
+keyword "AI Assistant" page replaced by the real copilot. Old links redirect.
 
 ## Results (honest evaluation)
 
-Every number comes from **actually running** detection, the agents, the filing decision and the fact checker on
+These numbers come from the previous release's evaluation run (rules + agents, LLM off) and were not re-run for this version. They come from **actually running** detection, the agents, the filing decision and the fact checker on
 **held-out alerts** (`python run_eval.py --cases 200`, seed 42, full output in [`backend/evaluation_results.json`](backend/evaluation_results.json)).
 
 **Ground truth:** an alert is truly suspicious if its subject account is controlled by the synthetic criminal network.
@@ -145,59 +244,69 @@ python run_eval.py --ibm path/to/HI-Small_Trans.csv --max-rows 200000 --cases 20
 **Locally**
 
 ```bash
+cp .env.example backend/.env        # then put your Groq key in LLM_API_KEY (optional)
 cd backend && pip install -r requirements.txt && uvicorn app.main:app --reload    # http://localhost:8000/docs
 cd frontend && npm install && npm run dev                                         # http://localhost:3000
 ```
 
-On first run, the backend automatically initializes the database and seeds a demo dataset with investigated cases and an evaluation.
+On first start the backend creates the database, generates the dataset, and the AI worker starts investigating alerts.
+Cases appear in the inbox within seconds.
 
-**Docker (PostgreSQL)**
+**With your own model (Ollama example)**
 
 ```bash
-cp .env.example .env          # set POSTGRES_PASSWORD (no default on purpose)
-docker compose up --build     # UI http://localhost:3000 · API http://localhost:8000/docs
+ollama pull llama3.1
+# backend/.env
+LLM_PROVIDER=openai_compatible
+LLM_BASE_URL=http://localhost:11434/v1
+LLM_MODEL=llama3.1
 ```
 
-**Optional LLM:** set `GROQ_API_KEY` in `.env`. Everything works without it.
+**Docker (PostgreSQL):** `cp .env.example .env`, set `POSTGRES_PASSWORD` (and `LLM_API_KEY`), then `docker compose up --build`.
 
-**Tests:** `cd backend && python -m pytest tests -q`. There are 31 tests: the fact checker catching hallucinations, the filing policy,
-the approval gate, audit-chain tamper detection, the external-dataset loader and the end-to-end pipeline. CI runs them on **SQLite and PostgreSQL**,
-runs an evaluation and builds the frontend.
+**Render:** `render.yaml` defines `sentinelgraph-agentic-backend` and `-frontend`. Set `LLM_API_KEY` in the Render
+dashboard (never commit it) and update the frontend's `/api/*` rewrite to your backend URL.
 
-### Database
+**Tests:** `cd backend && python -m pytest tests -q` (60 tests). Besides the original suites (fact checker, filing
+policy, approval gate, audit chain, pipeline), new tests cover: fallback without a key, schema validation and repair,
+PII masking round-trip, prompt-injection fencing, the drafter not being able to change numbers, the copilot rejecting
+ungrounded numbers, the auto-investigation worker, the AI-vs-human share, STR due dates and the review inbox.
+Tests use a fake LLM server, so CI needs no secrets.
 
-- SQLite locally and PostgreSQL in Docker, through the same code. Point `DATABASE_URL` at any Postgres (e.g. free Neon or Render Postgres) for persistence.
-- **Alembic migrations** run automatically on startup. Databases from the first release are detected and upgraded in place.
-- Indexed for the main query pattern: an account's transactions in a time window.
-- On Render's free tier SQLite is reset on every redeploy (the demo re-seeds itself). Use Postgres for anything persistent.
-
----
+**Evaluation:** `python run_eval.py --cases 200` (LLM off, reproducible). Add `--llm` to let the LLM agents run
+(uses your quota). An LLM-on vs LLM-off comparison has not been published yet.
 
 ## API highlights
 
 | Endpoint | Purpose |
 |---|---|
-| `POST /api/investigations/start` | Run the full multi-agent investigation for an alert |
-| `GET /api/investigations/{id}` | Case with filing decision, fact-checked report, agent trail |
-| `POST /api/investigations/{id}/feedback` | Analyst AGREE / DISAGREE / OVERRIDE (`AGREE` → 409 if claims unverified) |
-| `GET /api/audit/verify/{case_id}` | Re-verify the case's SHA-256 hash chain |
-| `POST /api/evaluation/run` | Staged evaluation on held-out alerts |
-| `POST /api/alerts/generate` | Replace the dataset (requires `confirm_reset: true`) |
+| `GET /api/automation/status` | Worker queue, LLM provider/model/budget, AI-vs-human share |
+| `GET /api/automation/ai-share?case_id=` | AI vs human steps from the audit chain |
+| `GET /api/investigations?review=pending&order=urgency` | Review inbox |
+| `GET /api/investigations/counts/summary` | Inbox counts |
+| `GET /api/investigations/{id}/briefing` | AI briefing from verified facts |
+| `GET /api/investigations/{id}/disagree-suggestions` | Suggested reasons to disagree |
+| `GET /api/investigations/{id}/linked` | Other cases sharing accounts |
+| `POST /api/assistant/query` | Copilot (tool-calling LLM, rule-based fallback) |
+| `POST /api/evidence/upload` | Upload a document; the AI reads its fields |
+| `POST /api/investigations/{id}/feedback` | Approve / disagree (`AGREE` → 409 if any claim is unverified) |
+| `GET /api/audit/verify/{case_id}` | Re-verify the SHA-256 hash chain |
 
 ## Project structure
 
 ```
 backend/
-  app/agents/          LangGraph workflow, sub-agents, fact_sheet, filing_decision, report_drafter, fact_checker, auditing
-  app/services/        data_generator (India-first + look-alikes), monitor, external_data (IBM), round_trip, graph_store, llm
-  app/utils/           evaluation_runner (staged, honest evaluation)
-  alembic/             database migrations
-  scripts/             export_offline_snapshot.py (read-only UI data from a real run)
-  tests/               31 tests
-  run_eval.py          evaluation CLI (synthetic or IBM dataset)
-frontend/src/          React + TypeScript UI (dashboard, alerts, investigations, STR viewer, audit, evaluation)
-docs/                  pipeline_spec.md, screenshots
-.github/workflows/     CI (SQLite + PostgreSQL tests, evaluation run, frontend build)
+  app/agents/            15-agent LangGraph workflow, fact sheet, filing decision, drafter, fact checker, auditing
+  app/services/          data_generator (7 patterns), monitor, triage, llm_client (Groq/custom), llm (agent prompts),
+                         automation (worker, AI share, due dates), case_ai (briefing, suggestions, documents),
+                         assistant (copilot), fund_flow, network_discovery, cross_case, risk_engine, report_exporter
+  alembic/versions/      migrations (0004 = AI-first upgrade)
+  tests/                 60 tests
+frontend/src/
+  pages/                 Dashboard (Overview), CasesPage, CaseWorkspacePage, AlertsPage, SearchPage, ReportsPage,
+                         AuditLogPage, EvaluationPage, AdminPage (Demo controls), LoginPage
+  components/case/       AgentPipeline, SummaryTab, MoneyTrailTab, CaseTabs, CopilotPanel, DisagreeModal
+docs/screenshots/        images in this README
 ```
 
 ---
@@ -212,6 +321,7 @@ docs/                  pipeline_spec.md, screenshots
 | CORS | `ALLOWED_ORIGINS` (comma-separated). A wildcard origin is never combined with credentials. |
 | HTTP headers | `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy`, and HSTS over HTTPS. |
 | Secrets | The LLM key and admin token come from environment variables only; nothing secret is committed. |
+| Customer data and the LLM | PII is masked before reaching an external LLM; untrusted text is fenced against prompt injection; every LLM call is audited. |
 
 To lock down a deployment: in the backend service's environment, set `ADMIN_TOKEN` to a long random value and `ALLOWED_ORIGINS` to the frontend's URL.
 
@@ -224,6 +334,26 @@ To lock down a deployment: in the backend service's environment, set `ADMIN_TOKE
 - **Single-institution view.** Mule networks span banks; cross-bank sharing (as in RBI's DPIP / MuleHunter) is out of scope.
 - **Not real-time.** It does not stop the first fraudulent payment. It speeds up the investigation afterwards.
 - **Not legal advice.** Draft STRs need Principal Officer review, which the app enforces.
+- **LLM quality depends on the model you plug in.** Wording, plans and hypotheses vary by model; numbers cannot,
+  because the fact checker and grounding checks reject them. On Groq's free tier the daily budget covers roughly the
+  first 15–20 cases per day with the LLM; the rest use the built-in logic.
+- **The 90/10 figure counts recorded steps, not hours.** It shows how much of the recorded work the AI did,
+  not how long a human spends reading a case.
+- **Two-person rule is shown, not enforced.** The UI distinguishes analyst approval from Principal Officer sign-off,
+  but the API does not yet require two different people.
+- **OCR** for image uploads needs Tesseract on the server; without it only PDFs and text files are read.
+
+## What changed in this edition
+
+- **AI-first workflow:** background auto-investigation of every triaged alert; AI briefing, copilot, document reading,
+  disagree suggestions and STR due dates. The investigator's job is to review.
+- **One LLM layer** for Groq or any OpenAI-compatible custom model, with schema validation, fallback, PII masking,
+  prompt-injection fencing, token budget and per-call audit entries.
+- **Measured AI-vs-human share** from the audit chain.
+- **New Susheva Bank UI:** navy and teal banking design, 17 menu items trimmed to 7, case workspace with tabs,
+  charts on the Overview, mobile layout.
+- **Unchanged on purpose:** dataset generator and its 7 patterns, the 15 agents and their order, detection,
+  filing policy, fact checker, audit chain and evaluation method.
 
 ## What changed in v2
 

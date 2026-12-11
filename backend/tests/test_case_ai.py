@@ -82,6 +82,7 @@ class ToolCallingFakeLLM:
 @pytest.fixture
 def live_llm(monkeypatch):
     monkeypatch.setattr(settings, "LLM_PROVIDER", "groq")
+    monkeypatch.setattr(settings, "USE_MOCK_LLM", False)
     monkeypatch.setattr(settings, "LLM_API_KEY", "test-key")
     monkeypatch.setattr(settings, "LLM_MAX_RETRIES", 0)
     client = LLMClient()
