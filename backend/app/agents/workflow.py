@@ -45,6 +45,8 @@ def _traced(node):
         with CallRecorder() as rec:
             new_state = node(state)
         for call in rec.calls:
+            if call.get("reason") == "no LLM configured":
+                continue  # nothing to audit when no LLM is set up at all
             ok = call.get("status") == "ok"
             new_state["agent_trail"].append({
                 "agent_name": f"LLM ({call.get('provider')}:{call.get('model')})" if ok else "LLM (fallback)",

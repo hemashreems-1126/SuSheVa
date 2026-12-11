@@ -12,6 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.security import RateLimitMiddleware, SecurityHeadersMiddleware, cors_settings
 from app.config import settings
 from app.db.session import init_db
+from app.services.automation import auto_investigator
 from app.services.seed import auto_seed_initial_data, start_background_seed, seed_state
 from app.api.router import api_router
 
@@ -32,7 +33,10 @@ async def lifespan(app: FastAPI):
         start_background_seed()
     else:
         auto_seed_initial_data()
+    # AI investigates every triaged alert in the background (waits until seeding is done).
+    auto_investigator.start()
     yield
+    auto_investigator.stop()
     logger.info(f"Shutting down {settings.PROJECT_NAME}...")
 
 

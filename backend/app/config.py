@@ -26,6 +26,10 @@ class Settings(BaseSettings):
     # Mask customer names, PAN, phones, e-mails and account IDs before data leaves the bank.
     # "auto" = mask for external APIs, not for a model on localhost / a private network.
     LLM_MASK_PII: str = "auto"
+    # Stop calling the LLM for the rest of the day after this many tokens (0 = no limit). Groq's free
+    # tier allows roughly 100k tokens/day for llama-3.3-70b; after the budget the fallback is used.
+    LLM_DAILY_TOKEN_BUDGET: int = 90000
+    LLM_COOLDOWN_S: int = 300                  # pause after an HTTP 429 (rate limit)
     # Legacy names (still honoured)
     GROQ_API_KEY: Optional[str] = None
     GROQ_MODEL: str = "llama-3.3-70b-versatile"

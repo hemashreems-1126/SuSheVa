@@ -26,6 +26,7 @@ def main() -> None:
     ap.add_argument("--ibm", help="Path to an IBM AML transactions CSV (e.g. HI-Small_Trans.csv)")
     ap.add_argument("--max-rows", type=int, default=200_000, help="Rows to load from the IBM CSV")
     ap.add_argument("--cases", type=int, default=150, help="Alerts to fully investigate")
+    ap.add_argument("--llm", action="store_true", help="Let the LLM agents run (uses your API quota); default off")
     ap.add_argument("--customers", type=int, default=1000, help="Synthetic customers")
     ap.add_argument("--transactions", type=int, default=15400, help="Synthetic background transactions")
     ap.add_argument("--seed", type=int, default=42)
@@ -59,7 +60,7 @@ def main() -> None:
         alerts = transaction_monitor.scan_and_generate_alerts(db)
         print(f"[*] Monitoring raised {len(alerts)} alerts in {time.time() - t0:.0f}s; investigating up to {args.cases}...")
         res = evaluation_runner.run_benchmark_evaluation(
-            db, split_type="TEST", seed=args.seed, max_cases=args.cases, dataset_name=dataset)
+            db, split_type="TEST", seed=args.seed, max_cases=args.cases, dataset_name=dataset, use_llm=args.llm)
     finally:
         db.close()
 

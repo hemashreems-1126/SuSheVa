@@ -17,6 +17,8 @@ Guarantees:
 """
 from __future__ import annotations
 
+import contextlib
+import datetime
 import hashlib
 import ipaddress
 import json
@@ -134,7 +136,8 @@ def _record(entry: Dict[str, Any]) -> None:
     calls = getattr(_local, "calls", None)
     if calls is not None:
         calls.append(entry)
-    stats.add(entry)
+    if entry.get("reason") != "no LLM configured":  # only count real attempts
+        stats.add(entry)
 
 
 class _Stats:
@@ -162,6 +165,55 @@ class _Stats:
 stats = _Stats()
 
 
+@contextlib.contextmanager
+def llm_off():
+    """Turn the LLM off for this thread (e.g. evaluation runs, so they don't use the daily quota)."""
+    prev = getattr(_local, "disabled", False)
+    _local.disabled = True
+    try:
+        yield
+    finally:
+        _local.disabled = prev
+
+
+class _Budget:
+    """Daily token budget + cool-down after rate limiting, so a free-tier key degrades gracefully."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.day = datetime.date.today()
+        self.used = 0
+        self.cooldown_until = 0.0
+
+    def check(self) -> Optional[str]:
+        with self.lock:
+            today = datetime.date.today()
+            if today != self.day:
+                self.day, self.used = today, 0
+            if time.time() < self.cooldown_until:
+                return f"rate-limited; paused for {int(self.cooldown_until - time.time())}s"
+            limit = settings.LLM_DAILY_TOKEN_BUDGET
+            if limit and self.used >= limit:
+                return f"daily token budget of {limit} reached"
+        return None
+
+    def spend(self, tokens: int) -> None:
+        with self.lock:
+            self.used += tokens
+
+    def rate_limited(self) -> None:
+        with self.lock:
+            self.cooldown_until = time.time() + settings.LLM_COOLDOWN_S
+
+    def snapshot(self) -> Dict[str, Any]:
+        with self.lock:
+            return {"tokens_used_today": self.used, "daily_token_budget": settings.LLM_DAILY_TOKEN_BUDGET,
+                    "paused": time.time() < self.cooldown_until}
+
+
+budget = _Budget()
+
+
 # ------------------------------------------------------------------------------------ client
 class LLMUnavailable(RuntimeError):
     pass
@@ -178,9 +230,13 @@ class LLMClient:
 
     # ---- configuration
     @property
-    def enabled(self) -> bool:
+    def configured(self) -> bool:
         return self.provider != "mock" and bool(self.base_url) and (
             bool(self.api_key) or self.provider == "openai_compatible")
+
+    @property
+    def enabled(self) -> bool:
+        return self.configured and not getattr(_local, "disabled", False)
 
     @property
     def label(self) -> str:
@@ -197,9 +253,10 @@ class LLMClient:
         return not _is_private_host(self.base_url)
 
     def describe(self) -> Dict[str, Any]:
-        return {"enabled": self.enabled, "provider": self.provider if self.enabled else "mock",
-                "model": self.model if self.enabled else None, "masks_pii": self.masks_pii if self.enabled else None,
-                **stats.snapshot()}
+        on = self.configured
+        return {"enabled": on, "provider": self.provider if on else "mock",
+                "model": self.model if on else None, "masks_pii": self.masks_pii if on else None,
+                **stats.snapshot(), **budget.snapshot()}
 
     # ---- low-level HTTP
     def _post(self, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -211,12 +268,17 @@ class LLMClient:
             try:
                 r = httpx.post(f"{self.base_url}/chat/completions", json=payload, headers=headers,
                                timeout=settings.LLM_TIMEOUT_S)
-                if r.status_code == 429 or r.status_code >= 500:
+                if r.status_code == 429:
+                    budget.rate_limited()
+                    raise LLMUnavailable("HTTP 429 rate limited")
+                if r.status_code >= 500:
                     raise LLMUnavailable(f"HTTP {r.status_code}")
                 r.raise_for_status()
                 return r.json()
             except Exception as exc:  # network, timeout, 4xx/5xx
                 last_exc = exc
+                if "429" in str(exc):
+                    break
                 time.sleep(min(2 ** attempt, 8) if attempt < settings.LLM_MAX_RETRIES else 0)
         raise LLMUnavailable(str(last_exc))
 
@@ -233,6 +295,11 @@ class LLMClient:
             _record(entry)
             raise LLMUnavailable("LLM not configured")
 
+        blocked = budget.check()
+        if blocked:
+            entry["reason"] = blocked
+            _record(entry)
+            raise LLMUnavailable(blocked)
         masker = PIIMasker(names) if self.masks_pii else None
         sys_text = f"{system}\n\n{DATA_RULES}"
         user_text = masker.mask(user) if masker else user
@@ -255,7 +322,9 @@ class LLMClient:
                     "max_tokens": settings.LLM_MAX_TOKENS,
                     "response_format": {"type": "json_object"},
                 })
-                tokens += int((data.get("usage") or {}).get("total_tokens") or 0)
+                used_now = int((data.get("usage") or {}).get("total_tokens") or 0)
+                tokens += used_now
+                budget.spend(used_now)
                 content = data["choices"][0]["message"].get("content") or ""
                 try:
                     raw = json.loads(_strip_fences(content))
@@ -286,6 +355,11 @@ class LLMClient:
             entry["reason"] = "no LLM configured"
             _record(entry)
             raise LLMUnavailable("LLM not configured")
+        blocked = budget.check()
+        if blocked:
+            entry["reason"] = blocked
+            _record(entry)
+            raise LLMUnavailable(blocked)
         masker = PIIMasker(names) if self.masks_pii else None
         m = masker.mask if masker else (lambda s: s)
         messages: List[Dict[str, Any]] = [
@@ -298,7 +372,9 @@ class LLMClient:
             for _ in range(max_tool_calls + 1):
                 data = self._post({"model": self.model, "messages": messages, "tools": tools, "tool_choice": "auto",
                                    "temperature": 0.1, "max_tokens": settings.LLM_MAX_TOKENS})
-                tokens += int((data.get("usage") or {}).get("total_tokens") or 0)
+                used_now = int((data.get("usage") or {}).get("total_tokens") or 0)
+                tokens += used_now
+                budget.spend(used_now)
                 msg = data["choices"][0]["message"]
                 calls = msg.get("tool_calls") or []
                 if not calls:

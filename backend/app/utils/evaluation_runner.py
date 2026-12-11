@@ -89,7 +89,18 @@ def _corruptions(report: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 class EvaluationRunner:
 
-    def run_benchmark_evaluation(
+    def run_benchmark_evaluation(self, *args, use_llm: bool = False, **kwargs):
+        """Evaluation runs investigate many alerts. By default they don't call the LLM (so they don't use
+        the daily quota and stay reproducible); pass use_llm=True for an LLM-on comparison."""
+        from contextlib import nullcontext
+        from app.services.llm_client import llm_off
+        with (nullcontext() if use_llm else llm_off()):
+            res = self._run_benchmark_evaluation(*args, **kwargs)
+        if isinstance(res, dict):
+            res["llm_used"] = bool(use_llm)
+        return res
+
+    def _run_benchmark_evaluation(
         self,
         db: Session,
         split_type: str = "TEST",

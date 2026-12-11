@@ -12,6 +12,7 @@ from app.api.reports import router as reports_router
 from app.api.evidence import router as evidence_router
 from app.api.workspace import router as workspace_router
 from app.api.recovery import router as recovery_router
+from app.api.automation import router as automation_router
 
 api_router = APIRouter()
 
@@ -28,3 +29,4 @@ api_router.include_router(reports_router)
 api_router.include_router(evidence_router)
 api_router.include_router(workspace_router)
 api_router.include_router(recovery_router)
+api_router.include_router(automation_router)
