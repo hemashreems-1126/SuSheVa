@@ -1,46 +1,107 @@
+"""
+LLM-backed reasoning used by four of the 15 agents (planner, hypothesis, reasoning, report drafter).
+
+Every method asks the configured LLM (Groq by default, or any OpenAI-compatible custom model) for
+a JSON answer validated with Pydantic. If the LLM is not configured, fails, or returns something
+invalid, the method returns the original deterministic answer, so the pipeline never breaks.
+Each result says which one produced it (``generated_by``).
+"""
 import json
 import logging
-from typing import Dict, Any, List, Optional
+import re
+from typing import Any, Dict, List, Literal, Optional
+
+from pydantic import BaseModel, Field, field_validator
+
 from app.config import settings
+from app.services.llm_client import LLMUnavailable, fence, llm_client
 
 logger = logging.getLogger(__name__)
 
 
+# ------------------------------------------------------------------ response schemas
+class _PlanStep(BaseModel):
+    step_number: int
+    agent: str
+    objective: str
+
+
+class PlanOut(BaseModel):
+    primary_objective: str
+    required_data_sources: List[str] = Field(min_length=1)
+    planned_steps: List[_PlanStep] = Field(min_length=3, max_length=10)
+    adaptation_reason: str
+
+
+class _Hypothesis(BaseModel):
+    hypothesis_id: str
+    title: str
+    description: str
+    probability: float = Field(ge=0, le=1)
+    type: Literal["SUSPICIOUS", "LEGITIMATE"]
+
+
+class HypothesesOut(BaseModel):
+    hypotheses: List[_Hypothesis] = Field(min_length=2, max_length=4)
+
+    @field_validator("hypotheses")
+    @classmethod
+    def _needs_both_sides(cls, v):
+        if not any(h.type == "LEGITIMATE" for h in v):
+            raise ValueError("include at least one LEGITIMATE explanation")
+        return v
+
+
+class _EvaluatedHypothesis(BaseModel):
+    hypothesis_id: str
+    status: Literal["SUPPORTED", "REFUTED", "INCONCLUSIVE", "PARTIALLY_SUPPORTED"]
+    updated_probability: float = Field(ge=0, le=1)
+    key_corroborating_facts: List[str] = []
+    contradicting_facts: List[str] = []
+
+
+class ReasoningOut(BaseModel):
+    synthesis_summary: str
+    evaluated_hypotheses: List[_EvaluatedHypothesis] = Field(min_length=1)
+    confidence_score: float = Field(ge=0, le=1)
+    needs_more_evidence: bool = False
+    missing_evidence_reasons: List[str] = []
+
+
+class _DraftClaim(BaseModel):
+    claim_id: str
+    text: str
+
+
+class DraftOut(BaseModel):
+    claims: List[_DraftClaim]
+    modus_operandi: str
+
+
+_NUM = re.compile(r"\d[\d,]*(?:\.\d+)?")
+
+
+def _numbers(text: str) -> set:
+    return {n.replace(",", "") for n in _NUM.findall(text or "")}
+
+
+AGENT_ORDER = ["EvidenceRetrievalAgent", "GraphRelationshipAgent", "BehaviorAnalysisAgent",
+               "DocumentAnalysisAgent", "ExternalIntelligenceAgent", "CaseAssemblyAgent"]
+
+
 class GroqLLMService:
+    """Kept under its original name; it now works with any configured provider."""
+
     def __init__(self):
-        self.api_key = settings.GROQ_API_KEY
-        self.model = settings.GROQ_MODEL
-        self.is_mock = settings.is_mock_llm
-        self._client = None
+        self.client = llm_client
 
-        if not self.is_mock and self.api_key:
-            try:
-                from groq import Groq
-                self._client = Groq(api_key=self.api_key)
-                logger.info(f"Initialized live Groq LLM client with model: {self.model}")
-            except Exception as e:
-                logger.warning(f"Failed to initialize Groq client: {e}. Falling back to offline mock mode.")
-                self.is_mock = True
+    @property
+    def is_mock(self) -> bool:
+        return not self.client.enabled
 
-    def _call_groq(self, system_prompt: str, user_prompt: str, temperature: float = 0.2) -> str:
-        if self.is_mock or not self._client:
-            raise RuntimeError("Running in mock mode")
-
-        try:
-            response = self._client.chat.completions.create(
-                model=self.model,
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt}
-                ],
-                temperature=temperature,
-                max_tokens=2048,
-                response_format={"type": "json_object"}
-            )
-            return response.choices[0].message.content
-        except Exception as e:
-            logger.warning(f"Groq API call failed ({e}). Falling back to deterministic mock response.")
-            raise
+    @property
+    def model(self) -> str:
+        return self.client.label
 
     # 1. Adaptive Investigation Planner
     def generate_adaptive_plan(self, alert: Dict[str, Any], prior_evidence: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -48,35 +109,27 @@ class GroqLLMService:
         entity_id = alert.get("entity_id", "UNKNOWN")
         severity = alert.get("severity", "MEDIUM")
 
-        if not self.is_mock:
-            try:
-                sys_prompt = "You are an expert Financial Crime Investigation Lead. Return a structured JSON investigation plan."
-                usr_prompt = f"""
-                Generate an adaptive investigation plan for this alert:
-                Alert Type: {alert_type}
-                Entity ID: {entity_id}
-                Severity: {severity}
-                Prior Evidence: {json.dumps(prior_evidence or {})}
-                
-                Respond in JSON format:
-                {{
-                    "primary_objective": "...",
-                    "required_data_sources": ["..."],
-                    "planned_steps": [
-                        {{"step_number": 1, "agent": "EvidenceRetrievalAgent", "objective": "..."}},
-                        {{"step_number": 2, "agent": "GraphRelationshipAgent", "objective": "..."}},
-                        {{"step_number": 3, "agent": "BehaviorAnalysisAgent", "objective": "..."}},
-                        {{"step_number": 4, "agent": "DocumentAnalysisAgent", "objective": "..."}},
-                        {{"step_number": 5, "agent": "ExternalIntelligenceAgent", "objective": "..."}},
-                        {{"step_number": 6, "agent": "CaseAssemblyAgent", "objective": "..."}}
-                    ],
-                    "adaptation_reason": "Dynamic priority routing calibrated to severity and entity transaction topology."
-                }}
-                """
-                content = self._call_groq(sys_prompt, usr_prompt)
-                return json.loads(content)
-            except Exception:
-                pass
+        try:
+            out = self.client.complete_json(
+                agent="InvestigationPlanner",
+                system=("You are the lead investigator in an Indian bank's AML (anti-money-laundering) unit. "
+                        "Write an investigation plan for one alert. The six sub-agents run in this fixed order: "
+                        + ", ".join(AGENT_ORDER) + ". Give each one a specific objective for THIS alert "
+                        "(what to look for and why). Keep each objective to one sentence."),
+                user=("Alert:\n" + fence({"alert_type": alert_type, "entity_id": entity_id, "severity": severity,
+                                          "trigger_reason": alert.get("trigger_reason"),
+                                          "features": alert.get("features_json") or {}})
+                      + "\nEvidence gathered so far (may be empty):\n" + fence(prior_evidence or {})
+                      + '\nReturn JSON: {"primary_objective": str, "required_data_sources": [str], '
+                        '"planned_steps": [{"step_number": int, "agent": str, "objective": str}] (exactly the six agents, '
+                        'in order), "adaptation_reason": str}'),
+                schema=PlanOut,
+            )
+            plan = out.model_dump()
+            plan.update(planner_mode="adaptive", alert_type=alert_type, generated_by=f"llm:{self.client.label}")
+            return plan
+        except LLMUnavailable:
+            pass
 
         # High-Fidelity Deterministic Fallback
         return {
@@ -122,7 +175,8 @@ class GroqLLMService:
                     "objective": "Synthesize all sub-agent findings into a consolidated case repository for final reasoning."
                 }
             ],
-            "adaptation_reason": f"Adaptive plan dynamically emphasized graph traversal and behavioral outlier z-scores due to {severity} risk trigger."
+            "adaptation_reason": f"Adaptive plan dynamically emphasized graph traversal and behavioral outlier z-scores due to {severity} risk trigger.",
+            "generated_by": "fallback",
         }
 
     # 2. Hypothesis Generation Agent
@@ -131,41 +185,26 @@ class GroqLLMService:
         cust_name = customer_info.get("full_name", "Subject")
         occ = customer_info.get("occupation", "Professional")
 
-        if not self.is_mock:
-            try:
-                sys_prompt = "You are an AML Intelligence Analyst. Formulate 2-3 plausible competing hypotheses in JSON."
-                usr_prompt = f"""
-                Generate 2 to 3 competing hypotheses for:
-                Alert Type: {alert_type}
-                Customer: {cust_name} (Occupation: {occ})
-                Alert Details: {json.dumps(alert)}
-                
-                Respond in JSON:
-                {{
-                    "hypotheses": [
-                        {{
-                            "hypothesis_id": "H1",
-                            "title": "...",
-                            "description": "...",
-                            "probability": 0.65,
-                            "type": "SUSPICIOUS"
-                        }},
-                        {{
-                            "hypothesis_id": "H2",
-                            "title": "...",
-                            "description": "...",
-                            "probability": 0.35,
-                            "type": "LEGITIMATE"
-                        }}
-                    ]
-                }}
-                """
-                content = self._call_groq(sys_prompt, usr_prompt)
-                parsed = json.loads(content)
-                if "hypotheses" in parsed:
-                    return parsed["hypotheses"]
-            except Exception:
-                pass
+        try:
+            out = self.client.complete_json(
+                agent="HypothesisGenerationAgent",
+                system=("You are an AML intelligence analyst at an Indian bank. Write 2 to 3 competing, testable "
+                        "hypotheses that could explain the alert: at least one suspicious explanation (e.g. UPI "
+                        "money mule, structuring below the Rs 50,000 PAN threshold, layering) and at least one "
+                        "legitimate explanation (e.g. kirana shop collections, payroll, rent split). Probabilities "
+                        "are your prior beliefs and must sum to about 1."),
+                user=("Alert:\n" + fence({k: alert.get(k) for k in ("alert_type", "severity", "trigger_reason", "features_json")})
+                      + "\nCustomer profile:\n" + fence({"full_name": cust_name, "occupation": occ,
+                                                            "risk_tier": customer_info.get("risk_tier"),
+                                                            "kyc_notes": customer_info.get("kyc_notes")})
+                      + '\nReturn JSON: {"hypotheses": [{"hypothesis_id": "H1", "title": str, "description": str, '
+                        '"probability": float, "type": "SUSPICIOUS" or "LEGITIMATE"}]}'),
+                schema=HypothesesOut,
+                names=[cust_name],
+            )
+            return [dict(h.model_dump(), generated_by=f"llm:{self.client.label}") for h in out.hypotheses]
+        except LLMUnavailable:
+            pass
 
         # High-Fidelity Deterministic Fallback
         if alert_type == "STRUCTURING":
@@ -285,35 +324,36 @@ class GroqLLMService:
         hypotheses: List[Dict[str, Any]],
         iteration_count: int
     ) -> Dict[str, Any]:
-        if not self.is_mock:
-            try:
-                sys_prompt = "You are a Senior AML Forensics Investigator. Synthesize evidence, test hypotheses, and determine if further evidence is required."
-                usr_prompt = f"""
-                Assembled Case Data: {json.dumps(assembled_case)}
-                Hypotheses: {json.dumps(hypotheses)}
-                Current Iteration: {iteration_count}
-                
-                Respond in JSON:
-                {{
-                    "synthesis_summary": "...",
-                    "evaluated_hypotheses": [
-                        {{
-                            "hypothesis_id": "H1",
-                            "status": "SUPPORTED",
-                            "updated_probability": 0.85,
-                            "key_corroborating_facts": ["..."],
-                            "contradicting_facts": ["..."]
-                        }}
-                    ],
-                    "confidence_score": 0.88,
-                    "needs_more_evidence": false,
-                    "missing_evidence_reasons": []
-                }}
-                """
-                content = self._call_groq(sys_prompt, usr_prompt)
-                return json.loads(content)
-            except Exception:
-                pass
+        try:
+            names = []
+            cust = (assembled_case.get("customer") or assembled_case.get("customer_data") or {})
+            if isinstance(cust, dict) and cust.get("full_name"):
+                names.append(cust["full_name"])
+            out = self.client.complete_json(
+                agent="AnalysisReasoningAgent",
+                system=("You are a senior AML forensic investigator. Test each hypothesis against the evidence the "
+                        "sub-agents gathered. Cite concrete facts from the evidence (amounts, counts, z-scores, "
+                        "counterparties) exactly as they appear; do not invent any. Say needs_more_evidence=true "
+                        "only if a specific, obtainable piece of evidence would change the conclusion. You do NOT "
+                        "decide whether to file an STR; a separate rule-based agent does that."),
+                user=("Evidence gathered by the sub-agents:\n" + fence(_trim(assembled_case))
+                      + "\nHypotheses:\n" + fence(hypotheses)
+                      + f"\nInvestigation iteration: {iteration_count}"
+                      + '\nReturn JSON: {"synthesis_summary": str, "evaluated_hypotheses": [{"hypothesis_id": str, '
+                        '"status": "SUPPORTED"|"REFUTED"|"INCONCLUSIVE"|"PARTIALLY_SUPPORTED", "updated_probability": float, '
+                        '"key_corroborating_facts": [str], "contradicting_facts": [str]}], "confidence_score": float, '
+                        '"needs_more_evidence": bool, "missing_evidence_reasons": [str]}'),
+                schema=ReasoningOut,
+                names=names,
+            )
+            result = out.model_dump()
+            # Never loop more than the configured maximum, whatever the LLM says.
+            if iteration_count >= settings.MAX_INVESTIGATION_LOOPS - 1:
+                result["needs_more_evidence"] = False
+            result["generated_by"] = f"llm:{self.client.label}"
+            return result
+        except LLMUnavailable:
+            pass
 
         # High-Fidelity Deterministic Fallback
         evidence = assembled_case.get("evidence", {})
@@ -375,7 +415,8 @@ class GroqLLMService:
             ],
             "confidence_score": 0.89,
             "needs_more_evidence": needs_loop,
-            "missing_evidence_reasons": missing_reasons
+            "missing_evidence_reasons": missing_reasons,
+            "generated_by": "fallback",
         }
 
     # 4. SAR / Report Drafting Agent
@@ -426,35 +467,52 @@ class GroqLLMService:
             "The activity is a statistical outlier compared with the customer's usual behaviour and declared profile.",
         )
 
-        if not self.is_mock and base_claims:
+        if base_claims:
             try:
-                sys_prompt = (
-                    "You are a compliance officer drafting an STR for FIU-IND. Rewrite each claim in clear, formal "
-                    "English. Keep claim_id, evidence_ids and assertions EXACTLY as given. Use only numbers that "
-                    "appear in that claim's assertions. Do not add new facts. Return JSON."
+                out = self.client.complete_json(
+                    agent="ReportDraftingAgent",
+                    system=("You are a compliance officer drafting a Suspicious Transaction Report (or a closure memo) "
+                            "for FIU-IND. Rewrite each claim in clear, formal English for the report. Keep every number, "
+                            "amount and count EXACTLY as written in the original claim and add no new facts or numbers. "
+                            "Then write the modus operandi: 2-3 sentences describing the pattern, with NO numbers."),
+                    user=("Report context:\n" + fence({"alert_type": alert_type, "decision": decision.get("decision"),
+                                                        "tier": decision.get("tier")})
+                          + "\nClaims (verified against the ledger):\n"
+                          + fence([{"claim_id": c["claim_id"], "text": c["text"]} for c in base_claims])
+                          + '\nReturn JSON: {"claims": [{"claim_id": str, "text": str}], "modus_operandi": str}'),
+                    schema=DraftOut,
+                    names=[customer.get("full_name")] if customer.get("full_name") else None,
                 )
-                usr_prompt = json.dumps({
-                    "alert_type": alert_type,
-                    "decision": decision.get("decision"),
-                    "claims": [{k: c[k] for k in ("claim_id", "text", "evidence_ids", "assertions")} for c in base_claims],
-                    "respond_with": {"claims": [{"claim_id": "...", "text": "..."}],
-                                     "modus_operandi": "2-3 sentences, NO numbers"},
-                })
-                parsed = json.loads(self._call_groq(sys_prompt, usr_prompt))
-                rewritten = {c.get("claim_id"): c.get("text") for c in parsed.get("claims", [])}
+                rewritten = {c.claim_id: c.text for c in out.claims}
+                kept_original = 0
                 for c in base_claims:
-                    # Only the wording may change; evidence and assertions always come from the fact sheet.
-                    if rewritten.get(c["claim_id"]):
-                        c["text"] = rewritten[c["claim_id"]]
-                return {
-                    "claims": base_claims,
-                    "modus_operandi": parsed.get("modus_operandi") or modus,
-                    "drafted_by": f"llm:{self.model}",
-                }
-            except Exception:
+                    new = (rewritten.get(c["claim_id"]) or "").strip()
+                    # Only the wording may change. If the LLM altered or added any number, keep the original
+                    # sentence (the fact checker would reject it anyway).
+                    if new and _numbers(new) == _numbers(c["text"]):
+                        c["text"] = new
+                    else:
+                        kept_original += 1
+                mo = out.modus_operandi.strip()
+                if not mo or _NUM.search(mo):
+                    mo = modus
+                return {"claims": base_claims, "modus_operandi": mo, "drafted_by": f"llm:{self.client.label}",
+                        "claims_kept_verbatim": kept_original}
+            except LLMUnavailable:
                 pass
 
         return {"claims": base_claims, "modus_operandi": modus, "drafted_by": "deterministic-template"}
+
+
+def _trim(obj: Any, max_list: int = 25, max_str: int = 600) -> Any:
+    """Keep prompts small: cap long lists and strings."""
+    if isinstance(obj, dict):
+        return {k: _trim(v, max_list, max_str) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_trim(v, max_list, max_str) for v in obj[:max_list]]
+    if isinstance(obj, str) and len(obj) > max_str:
+        return obj[:max_str] + "…"
+    return obj
 
 
 llm_service = GroqLLMService()

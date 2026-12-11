@@ -12,10 +12,34 @@ class Settings(BaseSettings):
     ENVIRONMENT: str = "development"
     DEBUG: bool = True
     
-    # Groq LLM Configuration (Groq only)
+    # ---------------------------------------------------------------- AI / LLM
+    # LLM_PROVIDER: "groq" (default), "openai_compatible" (any OpenAI-compatible server, e.g. a custom
+    # or fine-tuned model on Ollama / vLLM / LM Studio), or "mock" (no LLM; deterministic fallbacks).
+    LLM_PROVIDER: str = "groq"
+    LLM_API_KEY: Optional[str] = None          # Groq key (or your provider's key); GROQ_API_KEY also works
+    LLM_MODEL: Optional[str] = None            # default: llama-3.3-70b-versatile on Groq
+    LLM_BASE_URL: Optional[str] = None         # e.g. http://localhost:11434/v1 for Ollama
+    LLM_TIMEOUT_S: float = 45.0
+    LLM_MAX_RETRIES: int = 2
+    LLM_MAX_TOKENS: int = 2048
+    LLM_TEMPERATURE: float = 0.1
+    # Mask customer names, PAN, phones, e-mails and account IDs before data leaves the bank.
+    # "auto" = mask for external APIs, not for a model on localhost / a private network.
+    LLM_MASK_PII: str = "auto"
+    # Legacy names (still honoured)
     GROQ_API_KEY: Optional[str] = None
     GROQ_MODEL: str = "llama-3.3-70b-versatile"
-    USE_MOCK_LLM: bool = False  # Automatically defaults to True if GROQ_API_KEY is not set
+    USE_MOCK_LLM: bool = False
+
+    # ---------------------------------------------------------------- AI automation
+    # Investigate every triaged alert automatically in the background (AI does the work; the
+    # investigator only reviews). AUTO_INVESTIGATE_CONCURRENCY keeps within LLM rate limits.
+    AUTO_INVESTIGATE: bool = True
+    AUTO_INVESTIGATE_CONCURRENCY: int = 2
+    AUTO_INVESTIGATE_BATCH: int = 12           # alerts picked up per sweep
+    AUTO_INVESTIGATE_INTERVAL_S: int = 20
+    # PMLA / FIU-IND: an STR is due within 7 working days of concluding that activity is suspicious.
+    STR_DUE_WORKING_DAYS: int = 7
     
     # Database Configuration
     # Supports Postgres in Docker/Production and SQLite fallback for instant zero-dependency local runs
@@ -58,9 +82,41 @@ class Settings(BaseSettings):
         extra="ignore"
     )
     
+    # ---- resolved LLM settings
+    @property
+    def llm_provider(self) -> str:
+        if self.USE_MOCK_LLM:
+            return "mock"
+        p = (self.LLM_PROVIDER or "groq").strip().lower()
+        return p if p in ("groq", "openai_compatible", "mock") else "groq"
+
+    @property
+    def llm_api_key(self) -> Optional[str]:
+        key = (self.LLM_API_KEY or self.GROQ_API_KEY or "").strip()
+        if not key or key.startswith("gsk_placeholder") or key.lower() in ("changeme", "your-key-here"):
+            return None
+        return key
+
+    @property
+    def llm_model(self) -> str:
+        if self.LLM_MODEL:
+            return self.LLM_MODEL
+        return self.GROQ_MODEL if self.llm_provider == "groq" else "llama3.1"
+
+    @property
+    def llm_base_url(self) -> str:
+        if self.LLM_BASE_URL:
+            return self.LLM_BASE_URL
+        return "https://api.groq.com/openai/v1" if self.llm_provider == "groq" else ""
+
     @property
     def is_mock_llm(self) -> bool:
-        return self.USE_MOCK_LLM or not self.GROQ_API_KEY or self.GROQ_API_KEY.strip() == "" or self.GROQ_API_KEY.startswith("gsk_placeholder")
+        p = self.llm_provider
+        if p == "mock":
+            return True
+        if p == "openai_compatible":
+            return not self.llm_base_url
+        return self.llm_api_key is None
 
 
 settings = Settings()

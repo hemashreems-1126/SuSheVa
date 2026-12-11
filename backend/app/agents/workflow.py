@@ -32,7 +32,34 @@ from app.db.models import (
     Customer
 )
 
+from app.services.llm_client import CallRecorder
+
 logger = logging.getLogger(__name__)
+
+
+def _traced(node):
+    """Run an agent node and add one audit-trail entry per LLM call it made (provider, model, prompt hash,
+    tokens, latency, ok/fallback). The agent's own logic is unchanged; the entries are hashed into the
+    case's SHA-256 audit chain by the AuditingAgent like every other step."""
+    def wrapper(state):
+        with CallRecorder() as rec:
+            new_state = node(state)
+        for call in rec.calls:
+            ok = call.get("status") == "ok"
+            new_state["agent_trail"].append({
+                "agent_name": f"LLM ({call.get('provider')}:{call.get('model')})" if ok else "LLM (fallback)",
+                "action": "LLM_CALL" if ok else "LLM_FALLBACK",
+                "status": "COMPLETED",
+                "duration_ms": call.get("latency_ms", 0),
+                "summary": (f"{call.get('agent')}: LLM answered and passed schema validation"
+                            + (" (PII masked)" if call.get("masked_pii") else "")) if ok else
+                           f"{call.get('agent')}: deterministic fallback used ({call.get('reason', 'unavailable')})",
+                "details": {k: v for k, v in call.items()},
+                "timestamp": datetime.datetime.utcnow().isoformat(),
+            })
+        return new_state
+    wrapper.__name__ = getattr(node, "__name__", "node")
+    return wrapper
 
 
 def should_loop_back(state: InvestigationState) -> Literal["supervisor", "risk_scoring"]:
@@ -51,19 +78,19 @@ def build_investigation_graph():
 
     # 1. Add all 12 distinct functional nodes
     builder.add_node("supervisor", supervisor_node)
-    builder.add_node("planner", planner_node)
-    builder.add_node("hypothesis", hypothesis_node)
+    builder.add_node("planner", _traced(planner_node))
+    builder.add_node("hypothesis", _traced(hypothesis_node))
     builder.add_node("evidence_retrieval", evidence_retrieval_node)
     builder.add_node("graph_relationship", graph_relationship_node)
     builder.add_node("behavior_analysis", behavior_analysis_node)
     builder.add_node("document_analysis", document_analysis_node)
     builder.add_node("external_intelligence", external_intelligence_node)
     builder.add_node("case_assembly", case_assembly_node)
-    builder.add_node("reasoning", reasoning_node)
+    builder.add_node("reasoning", _traced(reasoning_node))
     builder.add_node("risk_scoring", risk_scoring_node)
     builder.add_node("auditing", auditing_node)
     builder.add_node("filing_decision", filing_decision_node)
-    builder.add_node("report_drafter", report_sar_drafting_node)
+    builder.add_node("report_drafter", _traced(report_sar_drafting_node))
     builder.add_node("fact_checker", fact_checker_node)
 
     # 2. Sequential & Parallel Flow Edges

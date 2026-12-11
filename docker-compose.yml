@@ -32,9 +32,11 @@ services:
     environment:
       - ENVIRONMENT=production
       - DEBUG=false
-      - GROQ_API_KEY=${GROQ_API_KEY:-}
-      - GROQ_MODEL=${GROQ_MODEL:-llama-3.3-70b-versatile}
-      - USE_MOCK_LLM=${USE_MOCK_LLM:-false}
+      - LLM_PROVIDER=${LLM_PROVIDER:-groq}
+      - LLM_API_KEY=${LLM_API_KEY:-${GROQ_API_KEY:-}}
+      - LLM_MODEL=${LLM_MODEL:-llama-3.3-70b-versatile}
+      - LLM_BASE_URL=${LLM_BASE_URL:-}
+      - AUTO_INVESTIGATE=${AUTO_INVESTIGATE:-true}
       - DATABASE_URL=postgresql://${POSTGRES_USER:-sentinel}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-sentinelgraph_db}
     ports:
       - "8000:8000"

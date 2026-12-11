@@ -1,7 +1,7 @@
 services:
   # Backend Web Service
   - type: web
-    name: sentinelgraph-backend
+    name: sentinelgraph-agentic-backend
     runtime: python
     region: oregon
     plan: free
@@ -15,16 +15,18 @@ services:
         value: production
       - key: DATABASE_URL
         value: sqlite:///./sentinelgraph.db
-      - key: GROQ_API_KEY
-        sync: false
-      - key: GROQ_MODEL
+      - key: LLM_PROVIDER
+        value: groq
+      - key: LLM_API_KEY
+        sync: false   # set your Groq key in the Render dashboard; never commit it
+      - key: LLM_MODEL
         value: llama-3.3-70b-versatile
-      - key: USE_MOCK_LLM
-        value: "false"
+      - key: AUTO_INVESTIGATE
+        value: "true"
 
   # Frontend Static Site
   - type: web
-    name: sentinelgraph-frontend
+    name: sentinelgraph-agentic-frontend
     runtime: static
     rootDir: frontend
     buildCommand: "npm install && npm run build"
@@ -32,7 +34,7 @@ services:
     routes:
       - type: rewrite
         source: /api/*
-        destination: https://sentinelgraph-backend-yeci.onrender.com/api/*
+        destination: https://sentinelgraph-agentic-backend.onrender.com/api/*  # change to your backend's Render URL
       - type: rewrite
         source: /*
         destination: /index.html
