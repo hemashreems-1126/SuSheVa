@@ -102,6 +102,29 @@ def build_fact_sheet(state: Dict[str, Any]) -> Dict[str, Any]:
             if nxt:
                 onward_pair = (out_t, nxt)
                 break
+        # Layering chain through the subject: in -> subject -> next -> onward, each forwarding
+        # most of what it received within a day (recomputed from the ledger, not taken from the alert).
+        chain: List[Transaction] = []
+        for in_t in [t for t in window_txns if t.receiver_account_id in subj_set
+                     and t.sender_account_id not in subj_set and t.amount >= 20000.0][:20]:
+            path = [in_t]
+            while len(path) < 4:
+                prev = path[-1]
+                nxt = db.query(Transaction).filter(
+                    Transaction.sender_account_id == prev.receiver_account_id,
+                    Transaction.receiver_account_id != prev.receiver_account_id,
+                    Transaction.receiver_account_id != prev.sender_account_id,
+                    Transaction.timestamp > prev.timestamp,
+                    Transaction.timestamp <= prev.timestamp + datetime.timedelta(hours=24),
+                    Transaction.amount >= prev.amount * 0.85,
+                ).order_by(Transaction.timestamp).first()
+                if not nxt:
+                    break
+                path.append(nxt)
+            accts = [path[0].sender_account_id] + [t.receiver_account_id for t in path]
+            if len(path) >= 3 and len(set(accts)) == len(accts):
+                chain = path
+                break
         prior_count = None
         if subject_accounts and window_txns:
             start = window_txns[0].timestamp - datetime.timedelta(days=30)
@@ -137,6 +160,12 @@ def build_fact_sheet(state: Dict[str, Any]) -> Dict[str, Any]:
         t for t in inbound
         if t.txn_type == "CASH_DEPOSIT" and 45000.0 <= t.amount < PAN_CASH_THRESHOLD
     ]
+    # Cash below the PAN threshold deposited by OTHER people (smurfs), possibly over several days.
+    cash_third_party = [
+        t for t in inbound
+        if t.txn_type == "CASH_DEPOSIT" and 35000.0 <= t.amount < PAN_CASH_THRESHOLD and t.sender_account_id not in subj
+    ]
+    smurf_depositors = len({t.sender_account_id for t in cash_third_party})
     ids = lambda xs: [t.txn_id for t in xs]
 
     claims: List[Dict[str, Any]] = []
@@ -290,6 +319,35 @@ def build_fact_sheet(state: Dict[str, Any]) -> Dict[str, Any]:
              make_assertion("total_amount", total)],
         )
 
+    # WHY — cash brought in by several different depositors (smurfing)
+    if smurf_depositors >= 3:
+        n = len(cash_third_party)
+        days = compute_transaction_metric("time_span_days", cash_third_party)
+        total = compute_transaction_metric("total_amount", cash_third_party)
+        add_claim(
+            "C_CASH_SMURF", "why",
+            f"{smurf_depositors} different people made {n} cash deposits into this account over {days} days, "
+            f"each below ₹50,000, totaling {_fmt_inr(total)}.",
+            ids(cash_third_party),
+            [make_assertion("distinct_senders", smurf_depositors), make_assertion("txn_count", n),
+             make_assertion("time_span_days", days), make_assertion("max_amount", PAN_CASH_THRESHOLD, "<"),
+             make_assertion("total_amount", total)],
+        )
+
+    # WHY — the money kept moving along a chain of accounts (layering)
+    if chain:
+        n = len(chain)
+        hrs = compute_transaction_metric("time_span_hours", chain)
+        claims.append({
+            "claim_id": "C_CHAIN", "category": "why",
+            "text": f"The money moved along a chain of {n} transfers in {hrs} hours, each account passing on "
+                    f"almost all of what it received.",
+            "evidence_ids": ids(chain),
+            "subject_accounts": subject_accounts,
+            "assertions": [make_assertion("txn_count", n), make_assertion("time_span_hours", hrs)],
+            "status": "UNCHECKED",
+        })
+
     # WHY — many payments to ONE beneficiary in minutes (split payments / drain attack).
     # Payroll is the opposite: many different beneficiaries, one payment each.
     split_burst: List[Transaction] = []
@@ -354,6 +412,14 @@ def build_fact_sheet(state: Dict[str, Any]) -> Dict[str, Any]:
         red_flags.append({"code": "CASH_BELOW_PAN_THRESHOLD", "strength": "STRONG",
                           "description": "Repeated cash deposits kept just under the PAN-quoting threshold.",
                           "claim_id": "C_CASH_PAN"})
+    if smurf_depositors >= 3 and len(cash_sub_pan) < 3:
+        red_flags.append({"code": "THIRD_PARTY_CASH_STRUCTURING", "strength": "STRONG",
+                          "description": "Several different people deposited cash below the PAN threshold into one account.",
+                          "claim_id": "C_CASH_SMURF"})
+    if chain:
+        red_flags.append({"code": "LAYERING_CHAIN", "strength": "STRONG",
+                          "description": "The money was passed on hop after hop through a chain of accounts.",
+                          "claim_id": "C_CHAIN"})
     if len(split_burst) >= 5:
         red_flags.append({"code": "SPLIT_PAYMENTS_SAME_BENEFICIARY", "strength": "STRONG",
                           "description": "Repeated payments to one beneficiary within minutes, splitting a larger amount.",

@@ -1,5 +1,5 @@
 """
-LLM-backed reasoning used by four of the 15 agents (planner, hypothesis, reasoning, report drafter).
+LLM-backed reasoning used by five of the 15 agents (planner, hypothesis, document analysis, reasoning, report drafter).
 
 Every method asks the configured LLM (Groq by default, or any OpenAI-compatible custom model) for
 a JSON answer validated with Pydantic. If the LLM is not configured, fails, or returns something
@@ -63,6 +63,13 @@ class PlanAndHypothesesOut(PlanOut):
         if not any(h.type == "LEGITIMATE" for h in v):
             raise ValueError("include at least one LEGITIMATE explanation")
         return v
+
+
+class KycReviewOut(BaseModel):
+    verdict: Literal["CONSISTENT", "INCONSISTENT", "UNCLEAR"]
+    reasons: List[str] = Field(min_length=1, max_length=4)
+    declared_source_of_funds: str
+    follow_up: List[str] = Field(default_factory=list, max_length=3)
 
 
 class _EvaluatedHypothesis(BaseModel):
@@ -355,6 +362,33 @@ class GroqLLMService:
                     "type": "LEGITIMATE"
                 }
             ]
+
+    # Document Analysis Agent: read the free-text KYC file against what the account actually does.
+    def review_kyc_profile(self, customer: Dict[str, Any], behaviour: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Returns the LLM's reading of the KYC notes, or None (the agent then keeps its keyword checks).
+        Informational only: it is shown to the investigator and the reasoning agent, and never changes the
+        risk score or the filing decision."""
+        name = customer.get("full_name")
+        try:
+            out = self.client.complete_json(
+                agent="DocumentAnalysisAgent",
+                system=("You are a KYC analyst at an Indian bank. Read the customer's KYC file and decide whether "
+                        "the account's observed activity is consistent with the declared occupation and source of "
+                        "funds. Quote only facts given. Give short reasons and at most three follow-up documents "
+                        "to request (e.g. GST returns, ITR, salary slips, rent agreement)."),
+                user=("KYC file:\n" + fence({"occupation": customer.get("occupation"), "risk_tier": customer.get("risk_tier"),
+                                             "country": customer.get("country"), "is_pep": customer.get("is_pep"),
+                                             "kyc_notes": customer.get("kyc_notes"), "full_name": name})
+                      + "\nObserved activity (behaviour agent):\n" + fence(_compact_evidence(behaviour or {}))
+                      + '\nReturn JSON: {"verdict": "CONSISTENT"|"INCONSISTENT"|"UNCLEAR", "reasons": [str], '
+                        '"declared_source_of_funds": str, "follow_up": [str]}'),
+                schema=KycReviewOut,
+                names=[name] if name else None,
+                tier="fast", max_tokens=700,
+            )
+            return dict(out.model_dump(), generated_by=f"llm:{self.client.label}")
+        except LLMUnavailable:
+            return None
 
     # 3. Analysis & Reasoning Agent
     def analyze_and_reason(

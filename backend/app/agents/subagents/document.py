@@ -2,6 +2,7 @@ import time
 import datetime
 from typing import Dict, Any
 from app.agents.state import InvestigationState
+from app.services.llm import llm_service
 
 
 def document_analysis_node(state: InvestigationState) -> InvestigationState:
@@ -31,6 +32,10 @@ def document_analysis_node(state: InvestigationState) -> InvestigationState:
         "document_risk_score": min(100.0, doc_risk_score),
         "extracted_entities": [occupation, cust.get("country", "US")]
     }
+    # The LLM reads the free text (keyword checks above stay as the fallback and feed the risk score).
+    review = llm_service.review_kyc_profile(cust, state.get("behavior_data") or {})
+    if review:
+        doc_analysis["profile_check"] = review
 
     duration_ms = round((time.time() - t0) * 1000, 2)
     step_record = {
@@ -38,7 +43,8 @@ def document_analysis_node(state: InvestigationState) -> InvestigationState:
         "action": "DOCUMENTS_PARSED",
         "status": "COMPLETED",
         "duration_ms": duration_ms,
-        "summary": f"Parsed KYC notes & occupation ({occupation}). Document risk score: {doc_analysis['document_risk_score']:.1f}/100.",
+        "summary": (f"Parsed KYC notes & occupation ({occupation}). Document risk score: {doc_analysis['document_risk_score']:.1f}/100."
+                    + (f" AI profile check: {review['verdict'].lower()}." if review else "")),
         "details": doc_analysis,
         "timestamp": datetime.datetime.utcnow().isoformat()
     }

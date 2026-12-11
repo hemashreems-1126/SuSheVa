@@ -1,15 +1,15 @@
 {
-  "run_id": "EVAL_42E0852D",
+  "run_id": "EVAL_47927C69",
   "dataset": "synthetic-india-v2-shifted",
   "split": "TEST",
   "seed": 42,
-  "runtime_seconds": 23.4,
+  "runtime_seconds": 26.0,
   "ground_truth": "Alert subject account is controlled by the synthetic criminal network (victims, feeders and legitimate look-alikes are negatives).",
   "detection": {
-    "alerts_evaluated": 257,
-    "alert_precision": 0.7121,
+    "alerts_evaluated": 325,
+    "alert_precision": 0.7631,
     "controlled_accounts": 530,
-    "controlled_account_coverage": 0.6868,
+    "controlled_account_coverage": 0.8113,
     "by_alert_type": {
       "FAN_IN_AGGREGATION": {
         "alerts": 38,
@@ -22,14 +22,14 @@
         "precision": 0.5
       },
       "ISOLATION_FOREST": {
-        "alerts": 120,
-        "true_suspicious": 93,
-        "precision": 0.775
+        "alerts": 121,
+        "true_suspicious": 92,
+        "precision": 0.7603
       },
       "LAYERING": {
-        "alerts": 1,
-        "true_suspicious": 1,
-        "precision": 1.0
+        "alerts": 57,
+        "true_suspicious": 56,
+        "precision": 0.9825
       },
       "MULE_ACCOUNT": {
         "alerts": 21,
@@ -37,8 +37,8 @@
         "precision": 0.8571
       },
       "STRUCTURING": {
-        "alerts": 8,
-        "true_suspicious": 8,
+        "alerts": 19,
+        "true_suspicious": 19,
         "precision": 1.0
       },
       "UPI_MULE_CHAIN": {
@@ -54,27 +54,27 @@
     }
   },
   "filing": {
-    "cases_investigated": 157,
+    "cases_investigated": 192,
     "confusion": {
-      "true_positives": 59,
-      "false_positives": 15,
-      "false_negatives": 38,
-      "true_negatives": 45
+      "true_positives": 90,
+      "false_positives": 16,
+      "false_negatives": 35,
+      "true_negatives": 51
     },
-    "precision": 0.7973,
-    "recall": 0.6082,
-    "f1": 0.69,
-    "accuracy": 0.6624,
-    "risk_score_roc_auc": 0.5842,
-    "alert_reduction_rate": 0.5287,
-    "hard_negative_cases": 55,
-    "hard_negative_false_file_rate": 0.2545,
+    "precision": 0.8491,
+    "recall": 0.72,
+    "f1": 0.7792,
+    "accuracy": 0.7344,
+    "risk_score_roc_auc": 0.6733,
+    "alert_reduction_rate": 0.4479,
+    "hard_negative_cases": 58,
+    "hard_negative_false_file_rate": 0.2586,
     "tier_distribution": {
-      "TIER_2_PRIORITY": 46,
+      "TIER_2_PRIORITY": 79,
       "TIER_1_URGENT": 20,
-      "TIER_3_ROUTINE": 8
+      "TIER_3_ROUTINE": 7
     },
-    "avg_seconds_per_case": 0.085,
+    "avg_seconds_per_case": 0.078,
     "by_alert_type": {
       "FAN_IN_AGGREGATION": {
         "cases": 29,
@@ -89,28 +89,28 @@
         "correct": 11
       },
       "ISOLATION_FOREST": {
-        "cases": 32,
-        "filed": 14,
-        "true_suspicious": 19,
-        "correct": 21
+        "cases": 34,
+        "filed": 15,
+        "true_suspicious": 15,
+        "correct": 26
       },
       "LAYERING": {
-        "cases": 1,
-        "filed": 0,
-        "true_suspicious": 1,
-        "correct": 0
+        "cases": 25,
+        "filed": 19,
+        "true_suspicious": 24,
+        "correct": 20
       },
       "MULE_ACCOUNT": {
         "cases": 21,
-        "filed": 15,
+        "filed": 17,
         "true_suspicious": 18,
-        "correct": 14
+        "correct": 16
       },
       "STRUCTURING": {
-        "cases": 8,
-        "filed": 8,
-        "true_suspicious": 8,
-        "correct": 8
+        "cases": 19,
+        "filed": 19,
+        "true_suspicious": 19,
+        "correct": 19
       },
       "UPI_MULE_CHAIN": {
         "cases": 14,
@@ -119,19 +119,19 @@
         "correct": 10
       },
       "VELOCITY_ABUSE": {
-        "cases": 30,
-        "filed": 7,
-        "true_suspicious": 19,
-        "correct": 16
+        "cases": 28,
+        "filed": 6,
+        "true_suspicious": 17,
+        "correct": 15
       }
     }
   },
   "fact_check": {
-    "genuine_reports": 157,
+    "genuine_reports": 192,
     "mean_grounding_rate": 1.0,
     "genuine_reports_ready": 1.0,
-    "mean_completeness_5w1h": 0.9924,
-    "corrupted_reports_tested": 785,
+    "mean_completeness_5w1h": 0.9903,
+    "corrupted_reports_tested": 960,
     "corruption_catch_rate": 1.0,
     "catch_rate_by_corruption": {
       "fabricated_evidence_id": 1.0,

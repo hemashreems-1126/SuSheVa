@@ -106,7 +106,7 @@ anomaly models raise alerts (`services/monitor.py`, `services/anomaly_engine.py`
 | 4 | Evidence retrieval | Pulls the ledger rows | – |
 | 5 | Graph relationship | Maps who paid whom (2 hops), cycles, watchlist paths | – |
 | 6 | Behaviour analysis | Compares with the account's own 45-day baseline | – |
-| 7 | Document analysis | Reads KYC profile and notes | – |
+| 7 | Document analysis | Reads the KYC notes and checks them against the account's activity (informational) | **Yes** |
 | 8 | External intelligence | PEP / sanctions screening (mock feed) | – |
 | 9 | Case assembly | Combines all findings | – |
 | 10 | Reasoning | Tests each hypothesis against the evidence | **Yes** |
@@ -121,7 +121,7 @@ chain stay deterministic on purpose: an AI must not grade its own homework.
 
 ### Why 15 agents and not one big LLM call?
 
-A fair question, because only 4 of the 15 agents call the LLM, and they make 3 calls per case. Honestly, most of
+A fair question, because only 5 of the 15 agents call the LLM, and they make 4 calls per case. Honestly, most of
 the "agents" are pipeline stages. Keeping them separate still earns its place:
 
 - **Different jobs need different tools.** Graph traversal (NetworkX), baselines (statistics) and anomaly scores
@@ -130,8 +130,8 @@ the "agents" are pipeline stages. Keeping them separate still earns its place:
   prompt that does everything leaves one opaque entry.
 - **The AI can't check itself.** The filing decision and the fact checker are separate from the LLM agents, so a
   hallucinated number is caught by code that never trusted the LLM.
-- **It degrades gracefully.** When the free tier runs out, only the 4 LLM agents fall back to built-in logic; the other
-  11 never needed the LLM.
+- **It degrades gracefully.** When the free tier runs out, only the 5 LLM agents fall back to built-in logic; the other
+  10 never needed the LLM.
 - **The loop.** Reasoning can send the case back for more evidence, which only works if evidence gathering is a separate step.
 
 Where separating them only cost tokens, they now share: the planner and hypothesis agent use one LLM call.
@@ -141,7 +141,7 @@ Where separating them only cost tokens, they now share: the planner and hypothes
 | Work | Who does it now |
 |---|---|
 | Notice the alert, triage it, start the investigation | **AI**: background worker (`services/automation.py`), highest priority first |
-| Plan, hypotheses, evidence, money trail, reasoning, risk, filing decision, STR draft | **AI**: the 15 agents, with the LLM in 4 of them (3 calls per case) |
+| Plan, hypotheses, evidence, money trail, reasoning, risk, filing decision, STR draft | **AI**: the 15 agents, with the LLM in 5 of them (4 calls per case) |
 | Check every number in the report | **AI**: deterministic fact checker |
 | Explain the case in plain English | **AI**: briefing written only from verified facts |
 | Answer the analyst's questions | **AI**: tool-calling copilot over the case's data |
@@ -190,8 +190,8 @@ Guardrails:
   - at most `LLM_CONCURRENCY` (2) calls run at once, and background investigations leave 15% of each model's daily
     requests for the investigator's own questions (`LLM_INTERACTIVE_RESERVE`).
 
-  In a simulation of those limits, 25 investigations made 75 LLM calls: 74 succeeded (99%) with zero 429s, using about
-  4,700 tokens per case. That is roughly **80 AI-investigated cases a day** on two free models; after that the
+  In a simulation of those limits, 25 investigations made 100 LLM calls: all 100 succeeded with zero 429s, using about
+  5,800 tokens per case. That is roughly **65 fully AI-investigated cases a day** on two free models; after that the
   worker continues with the built-in logic and the audit trail says why.
 - **Audited.** Every LLM call (agent, provider, model, prompt hash, tokens, latency, ok/fallback) is an audit-chain entry.
 
@@ -236,13 +236,13 @@ splits, cash businesses) are negatives, so that no rule can look perfect.
 
 | Stage | Metric | Result |
 |---|---|---|
-| **Detection** (356 alerts) | Alert precision · criminal accounts alerted | **77.5%** · **86.8%** of 499 |
-| **Filing decision** (198 investigated) | Precision / Recall / F1 | **85.0% / 74.5% / 0.794** |
-| | Alerts closed with a written reason (workload removed) | **39.4%** |
-| | Legitimate look-alikes wrongly filed | 31.0% of 58 |
-| | ROC-AUC of the weighted risk score alone | 0.62 *(weak; the evidence-based decision does the work)* |
+| **Detection** (363 alerts) | Alert precision · criminal accounts alerted | **78.0%** · **87.4%** of 499 |
+| **Filing decision** (200 investigated) | Precision / Recall / F1 | **87.2% / 79.6% / 0.832** |
+| | Alerts closed with a written reason (workload removed) | **37.5%** |
+| | Legitimate look-alikes wrongly filed | 27.1% of 59 |
+| | ROC-AUC of the weighted risk score alone | 0.61 *(weak; the evidence-based decision does the work)* |
 | **Fact checking** | Genuine reports fully verified · claims grounded · 5W1H completeness | **100.0% · 100.0% · 99.1%** |
-| | Deliberately corrupted reports caught (990 tests, 5 corruption types) | **99.9%** |
+| | Deliberately corrupted reports caught (1000 tests, 5 corruption types) | **100.0%** |
 
 <details><summary>Per-alert-type breakdown</summary>
 
@@ -250,9 +250,9 @@ splits, cash businesses) are negatives, so that no rule can look perfect.
 |---|---|---|---|---|---|---|
 | Fan In Aggregation | 60 | 72% | 36 | 24 | 19 | 81% |
 | Fan Out Dispersion | 15 | 53% | 15 | 0 | 8 | 47% |
-| Isolation Forest | 120 | 71% | 37 | 16 | 20 | 57% |
-| Layering | 37 | 100% | 25 | 20 | 25 | 80% |
-| Mule Account | 65 | 91% | 26 | 17 | 21 | 85% |
+| Isolation Forest | 125 | 73% | 37 | 16 | 20 | 68% |
+| Layering | 39 | 97% | 26 | 22 | 25 | 88% |
+| Mule Account | 65 | 91% | 27 | 20 | 21 | 96% |
 | Structuring | 22 | 95% | 22 | 22 | 21 | 95% |
 | Upi Mule Chain | 20 | 60% | 20 | 17 | 12 | 75% |
 | Velocity Abuse | 17 | 65% | 17 | 4 | 11 | 59% |
@@ -271,18 +271,34 @@ minutes, deposits from ₹38,000 instead of ₹45,000, partial drains, cycles of
 python run_eval.py --profile shifted --cases 200      # output: backend/evaluation_results_shifted.json
 ```
 
-| Metric (seed 42) | Standard data | Shifted data |
-|---|---|---|
-| Criminal accounts alerted | 86.8% | **68.7%** |
-| Filing precision / recall / F1 | 85.0% / 74.5% / 0.794 | 79.7% / 60.8% / 0.690 |
-| Layering alerts | 37 | **1** |
-| Structuring alerts | 22 | **8** |
+The first run of this test exposed two blind spots: the layering rule only saw money leaving within 2 hours
+(layering alerts fell from 37 to **1** on shifted data) and the structuring rule only saw ₹45,000–₹49,999 deposits.
+Two rules were added, both based on published red flags rather than on the test data:
 
-**Known limitation.** The pass-through (layering / mule) rule looks for money leaving within 2 hours, and the
-structuring rule for deposits of ₹45,000–₹49,999. Launderers who wait a few hours or deposit smaller amounts are
-missed. Widening the pass-through window to 24 hours was tried: on a fresh seed it raised coverage on shifted data
-(73.5% → 81.7%) but lowered filing F1 on normal data (0.721 → 0.667) because more legitimate look-alikes were filed,
-so it was not adopted. The fact checker's numbers do not depend on this. The real test is a dataset nobody here
+- **Third-party cash structuring.** Three or more *different* people deposit cash of ₹35,000–₹49,999 into one account
+  within 7 days. Supervisors list third parties structuring deposits into one account, and deposits spread over
+  several days, as structuring indicators (AUSTRAC banking indicators; FinCEN Ruling 2005-6). A shop depositing its own
+  takings does not trigger it.
+- **Layering chains.** Money forwarded hop after hop (each account passing on ≥85% within a day, at least 3 transfers
+  in a row). One slow forward looks like rent or payroll; a chain of them does not. A first attempt that simply
+  widened the single-hop window to 24 hours was rejected because it filed more legitimate look-alikes.
+
+Both rules come with ledger-checked evidence (claims `C_CASH_SMURF`, `C_CHAIN`) and strong red flags, so the fact
+checker verifies them like everything else.
+
+| Metric (seed 42) | Standard data | Shifted data, before | Shifted data, now |
+|---|---|---|---|
+| Criminal accounts alerted | 87.4% | 68.7% | **81.1%** |
+| Filing F1 | 0.832 | 0.690 | **0.779** |
+| Layering alerts | 39 | 1 | **57** |
+| Structuring alerts | 22 | 8 | **19** |
+
+To avoid tuning on the test, the rules were checked on two seeds never used before (7 and 11): shifted-data F1 went
+0.726 → 0.820 and 0.590 → 0.743, standard-data F1 0.692 → 0.727 and 0.819 → 0.809, and the share of legitimate
+look-alikes filed did not change. Remaining weak spots: fan-out dispersion and velocity bursts are rarely filed,
+and everything here is still synthetic.
+
+The real test is a dataset nobody here
 generated (below).
 
 **Evaluate on data the system did not generate:** download the

@@ -14,6 +14,17 @@ UPI_MULE_WINDOW_SECS = 24 * 3600
 UPI_MULE_DRAIN_SECS = 2 * 3600
 UPI_MULE_DRAIN_RATIO = 0.80
 FAN_WINDOW_SECS = 24 * 3600
+# Smurfing: several DIFFERENT people deposit cash into one account, each below the PAN threshold,
+# spread over days (AUSTRAC / FinCEN: third parties structuring deposits; aggregation across days).
+SMURF_BAND_LOW = 35000.0
+SMURF_MIN_DEPOSITORS = 3
+SMURF_WINDOW_SECS = 7 * 24 * 3600
+# Layering chain: money forwarded hop after hop (>=85% each time). One slow hop looks like rent or
+# payroll; a chain of three forwards does not, so the per-hop window can be a day.
+CHAIN_HOP_SECS = 24 * 3600
+CHAIN_MIN_HOPS = 3
+CHAIN_MIN_AMOUNT = 20000.0
+CHAIN_KEEP_RATIO = 0.85
 FAN_MIN_COUNTERPARTIES = 6
 
 
@@ -170,6 +181,83 @@ class TransactionMonitor:
                                     }
                                 )
                             )
+
+        # Rule A2: Third-party cash structuring (smurfing over several days)
+        alerted_struct = {k[len("STRUCT_"):] for k in alert_keys_seen if k.startswith("STRUCT_")}
+        for r_acc, r_txns in receiver_groups.items():
+            if r_acc in alerted_struct:
+                continue
+            cash = sorted([t for t in r_txns if t.txn_type == "CASH_DEPOSIT" and t.sender_account_id != r_acc
+                           and SMURF_BAND_LOW <= t.amount < PAN_CASH_THRESHOLD], key=lambda x: x.timestamp)
+            if len({t.sender_account_id for t in cash}) < SMURF_MIN_DEPOSITORS:
+                continue
+            for i, t0 in enumerate(cash):
+                window = [t for t in cash[i:] if (t.timestamp - t0.timestamp).total_seconds() <= SMURF_WINDOW_SECS]
+                depositors = {t.sender_account_id for t in window}
+                if len(depositors) >= SMURF_MIN_DEPOSITORS:
+                    alert_keys_seen.add(f"STRUCT_{r_acc}")
+                    total = sum(t.amount for t in window)
+                    days = (window[-1].timestamp - window[0].timestamp).total_seconds() / 86400
+                    alerts.append(Alert(
+                        alert_id=f"ALT_STR_{len(alerts)+1:04d}",
+                        entity_type="ACCOUNT", entity_id=r_acc, alert_type="STRUCTURING",
+                        severity="HIGH", raw_score=82.0, priority_rank=1, status="PENDING",
+                        trigger_reason=(f"{len(depositors)} different people made {len(window)} cash deposits below the "
+                                        f"₹50,000 PAN threshold into this account within {days:.1f} days, "
+                                        f"totaling ₹{total:,.2f}."),
+                        features_json={"sub_threshold_count": len(window), "distinct_depositors": len(depositors),
+                                       "total_amount": round(total, 2), "span_days": round(days, 1),
+                                       "customer_id": acc_to_cust.get(r_acc, "UNKNOWN"),
+                                       "sample_txn_ids": [t.txn_id for t in window][:10]},
+                    ))
+                    break
+
+        # Rule C2: Layering chain — a path of >= 3 forwards, each passing on >= 85% within a day
+        already = {a.entity_id for a in alerts if a.alert_type in ("LAYERING", "MULE_ACCOUNT")}
+        outs_sorted = {a: sorted(ts, key=lambda x: x.timestamp) for a, ts in sender_groups.items()}
+
+        def forwards(t):
+            """Onward transfers by t's receiver that pass on most of t within the hop window."""
+            res = []
+            for o in outs_sorted.get(t.receiver_account_id, []):
+                dt = (o.timestamp - t.timestamp).total_seconds()
+                if dt <= 0:
+                    continue
+                if dt > CHAIN_HOP_SECS:
+                    break
+                if o.amount >= t.amount * CHAIN_KEEP_RATIO and o.receiver_account_id != t.sender_account_id:
+                    res.append(o)
+            return res
+
+        for t1 in sorted((t for t in txns if t.amount >= CHAIN_MIN_AMOUNT), key=lambda x: x.timestamp):
+            path = [t1]
+            while len(path) < CHAIN_MIN_HOPS + 1:
+                nxt = forwards(path[-1])
+                if not nxt:
+                    break
+                path.append(nxt[0])
+            if len(path) < CHAIN_MIN_HOPS:
+                continue
+            accounts = [path[0].sender_account_id] + [t.receiver_account_id for t in path]
+            if len(set(accounts)) < len(accounts):  # a loop is the cycle rule's job
+                continue
+            hours = (path[-1].timestamp - path[0].timestamp).total_seconds() / 3600
+            for mid in accounts[1:-1]:
+                if mid in already:
+                    continue
+                already.add(mid)
+                alerts.append(Alert(
+                    alert_id=f"ALT_LAY_{len(alerts)+1:04d}",
+                    entity_type="ACCOUNT", entity_id=mid, alert_type="LAYERING",
+                    severity="CRITICAL" if path[0].amount > 50000 else "HIGH",
+                    raw_score=86.0 if path[0].amount > 50000 else 80.0, priority_rank=1, status="PENDING",
+                    trigger_reason=(f"Layering chain: ₹{path[0].amount:,.2f} was passed along {len(path)} transfers "
+                                    f"through {len(accounts) - 2} intermediary accounts in {hours:.1f} hours."),
+                    features_json={"chain_length": len(path), "chain_hours": round(hours, 1),
+                                   "chain_accounts": accounts, "inbound_amount": path[0].amount,
+                                   "customer_id": acc_to_cust.get(mid, "UNKNOWN"),
+                                   "sample_txn_ids": [t.txn_id for t in path]},
+                ))
 
         # Rule D: Fan-In Aggregation Detection
         def densest_24h(txns, key):

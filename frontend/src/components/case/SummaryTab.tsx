@@ -21,6 +21,11 @@ export const SummaryTab: React.FC<{ data: InvestigationCaseDetail; briefing: AiB
   const riskStep: any = (data.agent_trail_json || []).find((s: any) => s.agent_name?.startsWith('RiskAssignmentAgent'));
   const breakdown = riskStep?.details?.feature_score_breakdown || {};
   const [open, setOpen] = useState<string | null>(null);
+  const docStep: any = (data.agent_trail_json || []).find((s: any) => s.agent_name === 'DocumentAnalysisAgent');
+  const kyc = docStep?.details?.profile_check as
+    | { verdict: string; reasons: string[]; declared_source_of_funds: string; follow_up?: string[]; generated_by?: string }
+    | undefined;
+  const kycChip: Record<string, string> = { CONSISTENT: 'chip-green', INCONSISTENT: 'chip-red', UNCLEAR: 'chip-amber' };
 
   return (
     <div className="grid gap-6 lg:grid-cols-5">
@@ -54,6 +59,24 @@ export const SummaryTab: React.FC<{ data: InvestigationCaseDetail; briefing: AiB
             </div>
           ) : <p className="text-sm text-slate-600">The briefing couldn't be loaded.</p>}
         </section>
+
+        {kyc && (
+          <section className="card card-pad" aria-labelledby="kyc-h">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <h2 id="kyc-h" className="text-base font-semibold">KYC profile vs activity</h2>
+              <div className="flex flex-wrap gap-2">
+                <span className={kycChip[kyc.verdict] || 'chip-slate'}>{kyc.verdict.toLowerCase()}</span>
+                <SourceTag generatedBy={kyc.generated_by} />
+              </div>
+            </div>
+            <p className="text-sm"><span className="text-slate-500">Declared source of funds: </span>{kyc.declared_source_of_funds}</p>
+            <ul className="mt-2 space-y-1 text-sm text-slate-700">{kyc.reasons.map((r) => <li key={r}>• {r}</li>)}</ul>
+            {kyc.follow_up && kyc.follow_up.length > 0 && (
+              <p className="mt-2 text-sm"><span className="text-slate-500">Documents to request: </span>{kyc.follow_up.join(', ')}</p>
+            )}
+            <p className="mt-2 text-xs text-slate-500">For the investigator's judgement only; it does not change the risk score or the filing decision.</p>
+          </section>
+        )}
 
         <section className="card card-pad" aria-labelledby="facts-h">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">

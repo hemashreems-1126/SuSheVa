@@ -34,6 +34,8 @@ FLAG_PLAIN = {
     "NEW_ACCOUNT_HIGH_ACTIVITY": "a new account moving money for others",
     "PERSONAL_ACCOUNT_COLLECTION": "a personal account collecting from many people",
     "CIRCULAR_FLOW": "money going round in a circle",
+    "THIRD_PARTY_CASH_STRUCTURING": "several people depositing cash just under ₹50,000",
+    "LAYERING_CHAIN": "money passed along a chain of accounts",
     "REPEAT_ALERTS": "earlier alerts on the same account",
     "PEP_MATCH": "a politically exposed person",
     "SANCTIONS_MATCH": "a sanctions-list match",

@@ -85,7 +85,7 @@ def build_investigation_graph():
     builder.add_node("evidence_retrieval", evidence_retrieval_node)
     builder.add_node("graph_relationship", graph_relationship_node)
     builder.add_node("behavior_analysis", behavior_analysis_node)
-    builder.add_node("document_analysis", document_analysis_node)
+    builder.add_node("document_analysis", _traced(document_analysis_node))
     builder.add_node("external_intelligence", external_intelligence_node)
     builder.add_node("case_assembly", case_assembly_node)
     builder.add_node("reasoning", _traced(reasoning_node))
