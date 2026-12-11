@@ -126,3 +126,38 @@ def test_private_custom_model_is_not_masked(monkeypatch):
     monkeypatch.setattr(settings, "LLM_MASK_PII", "auto")
     client = LLMClient()
     assert client.enabled and not client.masks_pii
+
+
+def test_model_not_found_is_not_retried_and_pauses_the_llm(live_client, monkeypatch):
+    calls = []
+
+    def not_found(url, json=None, headers=None, timeout=None):
+        calls.append(json)
+        return httpx.Response(404, json={"error": {"message": "The model does not exist", "code": "model_not_found"}},
+                              request=httpx.Request("POST", url))
+    monkeypatch.setattr(settings, "LLM_MAX_RETRIES", 2)
+    monkeypatch.setattr(client_module.httpx, "post", not_found)
+    monkeypatch.setattr(client_module, "budget", client_module._Budget())
+    with pytest.raises(LLMUnavailable):
+        live_client.complete_json(agent="t", system="s", user="u", schema=llm_module.PlanOut)
+    assert len(calls) == 1                                  # no pointless retries
+    with pytest.raises(LLMUnavailable, match="rate-limited|paused"):
+        live_client.complete_json(agent="t", system="s", user="u2", schema=llm_module.PlanOut)
+    assert len(calls) == 1                                  # paused: no second request
+
+
+def test_gpt_oss_gets_low_reasoning(monkeypatch):
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "groq")
+    monkeypatch.setattr(settings, "USE_MOCK_LLM", False)
+    monkeypatch.setattr(settings, "LLM_API_KEY", "k")
+    monkeypatch.setattr(settings, "LLM_MODEL", None)
+    client = LLMClient()
+    assert client.model == "openai/gpt-oss-120b"
+    seen = {}
+
+    def ok(url, json=None, headers=None, timeout=None):
+        seen.update(json)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}]}, request=httpx.Request("POST", url))
+    monkeypatch.setattr(client_module.httpx, "post", ok)
+    client._post({"model": client.model, "messages": []})
+    assert seen["reasoning_effort"] == "low" and seen["include_reasoning"] is False

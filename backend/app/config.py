@@ -17,7 +17,7 @@ class Settings(BaseSettings):
     # or fine-tuned model on Ollama / vLLM / LM Studio), or "mock" (no LLM; deterministic fallbacks).
     LLM_PROVIDER: str = "groq"
     LLM_API_KEY: Optional[str] = None          # Groq key (or your provider's key); GROQ_API_KEY also works
-    LLM_MODEL: Optional[str] = None            # default: llama-3.3-70b-versatile on Groq
+    LLM_MODEL: Optional[str] = None            # default on Groq: openai/gpt-oss-120b
     LLM_BASE_URL: Optional[str] = None         # e.g. http://localhost:11434/v1 for Ollama
     LLM_TIMEOUT_S: float = 45.0
     LLM_MAX_RETRIES: int = 2
@@ -27,12 +27,12 @@ class Settings(BaseSettings):
     # "auto" = mask for external APIs, not for a model on localhost / a private network.
     LLM_MASK_PII: str = "auto"
     # Stop calling the LLM for the rest of the day after this many tokens (0 = no limit). Groq's free
-    # tier allows roughly 100k tokens/day for llama-3.3-70b; after the budget the fallback is used.
+    # tier has daily token limits; after the budget the fallback is used.
     LLM_DAILY_TOKEN_BUDGET: int = 90000
     LLM_COOLDOWN_S: int = 300                  # pause after an HTTP 429 (rate limit)
     # Legacy names (still honoured)
     GROQ_API_KEY: Optional[str] = None
-    GROQ_MODEL: str = "llama-3.3-70b-versatile"
+    GROQ_MODEL: str = "openai/gpt-oss-120b"  # llama-3.3-70b-versatile was retired on 16 Aug 2026
     USE_MOCK_LLM: bool = False
 
     # ---------------------------------------------------------------- AI automation

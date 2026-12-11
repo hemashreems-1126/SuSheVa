@@ -1,7 +1,7 @@
 """
 Provider-agnostic LLM client.
 
-* ``groq`` (default): Groq's OpenAI-compatible endpoint, model ``llama-3.3-70b-versatile``.
+* ``groq`` (default): Groq's OpenAI-compatible endpoint, model ``openai/gpt-oss-120b``.
 * ``openai_compatible``: any OpenAI-compatible server — a custom or fine-tuned model on
   Ollama (``http://localhost:11434/v1``), vLLM, LM Studio, or a bank-hosted endpoint.
 * ``mock``: no network; every caller uses its deterministic fallback.
@@ -201,9 +201,9 @@ class _Budget:
         with self.lock:
             self.used += tokens
 
-    def rate_limited(self) -> None:
+    def rate_limited(self, seconds: Optional[float] = None) -> None:
         with self.lock:
-            self.cooldown_until = time.time() + settings.LLM_COOLDOWN_S
+            self.cooldown_until = time.time() + (settings.LLM_COOLDOWN_S if seconds is None else seconds)
 
     def snapshot(self) -> Dict[str, Any]:
         with self.lock:
@@ -216,6 +216,10 @@ budget = _Budget()
 
 # ------------------------------------------------------------------------------------ client
 class LLMUnavailable(RuntimeError):
+    pass
+
+
+class _ConfigError(RuntimeError):
     pass
 
 
@@ -260,6 +264,9 @@ class LLMClient:
 
     # ---- low-level HTTP
     def _post(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        if self.model.startswith("openai/gpt-oss"):
+            # Reasoning models: keep the hidden reasoning short and out of the answer.
+            payload = {**payload, "reasoning_effort": "low", "include_reasoning": False}
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
@@ -273,8 +280,17 @@ class LLMClient:
                     raise LLMUnavailable("HTTP 429 rate limited")
                 if r.status_code >= 500:
                     raise LLMUnavailable(f"HTTP {r.status_code}")
-                r.raise_for_status()
+                if r.status_code >= 400:
+                    # Wrong model name, bad key, unsupported parameter...: retrying won't help.
+                    detail = r.text[:300]
+                    logger.error("LLM provider rejected the request (HTTP %s, model %s): %s",
+                                 r.status_code, self.model, detail)
+                    if r.status_code in (401, 403, 404):
+                        budget.rate_limited(600)  # stop hammering a misconfigured provider for 10 minutes
+                    raise _ConfigError(f"HTTP {r.status_code}: {detail}")
                 return r.json()
+            except _ConfigError as exc:
+                raise LLMUnavailable(str(exc)) from exc
             except Exception as exc:  # network, timeout, 4xx/5xx
                 last_exc = exc
                 if "429" in str(exc):

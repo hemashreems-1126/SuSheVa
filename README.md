@@ -148,7 +148,7 @@ All LLM calls go through one client (`backend/app/services/llm_client.py`):
 | `LLM_PROVIDER` | `groq` | `openai_compatible` | `mock` |
 | `LLM_API_KEY` | your Groq key | optional | – |
 | `LLM_BASE_URL` | (automatic) | e.g. `http://localhost:11434/v1` (Ollama), vLLM, LM Studio, a bank-hosted fine-tuned model | – |
-| `LLM_MODEL` | `llama-3.3-70b-versatile` | e.g. `llama3.1` | – |
+| `LLM_MODEL` | `openai/gpt-oss-120b` | e.g. `llama3.1` | – |
 
 Guardrails:
 
