@@ -241,7 +241,11 @@ class _ModelGate:
             if self.tpm_remaining is not None and now < self.tpm_reset_at:
                 if self.tpm_remaining >= estimate:
                     return 0.0
-                return max(0.0, self.tpm_reset_at - now) + 0.2
+                # Groq refills tokens continuously (a token bucket), so wait only for the shortfall,
+                # never longer than the time to a full refill.
+                rate = max(1.0, (self.tpm_limit or 8000) / 60.0)
+                shortfall = (estimate - self.tpm_remaining) / rate
+                return min(shortfall, max(0.0, self.tpm_reset_at - now)) + 0.2
             # Otherwise our own sliding window.
             self.window = [(t, n) for t, n in self.window if now - t < 60]
             used = sum(n for _, n in self.window)

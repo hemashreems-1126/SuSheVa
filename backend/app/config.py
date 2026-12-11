@@ -35,7 +35,7 @@ class Settings(BaseSettings):
     LLM_DAILY_TOKEN_BUDGET: int = 0            # optional overall cap across models (0 = none)
     LLM_INTERACTIVE_RESERVE: float = 0.15      # share of each model's daily requests kept for the investigator
     LLM_CONCURRENCY: int = 2                   # LLM calls in flight at once, across all investigations
-    LLM_MAX_WAIT_BACKGROUND_S: float = 45.0    # background work waits this long for a free slot
+    LLM_MAX_WAIT_BACKGROUND_S: float = 150.0   # background work waits for the AI rather than skipping it
     LLM_MAX_WAIT_INTERACTIVE_S: float = 20.0   # the investigator never waits longer than this
     LLM_COOLDOWN_S: int = 120                  # (legacy) longest pause after an HTTP 429
     # Legacy names (still honoured)
