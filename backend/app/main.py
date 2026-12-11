@@ -71,14 +71,33 @@ app.add_middleware(CORSMiddleware, **cors_settings())
 app.include_router(api_router, prefix=settings.API_PREFIX)
 
 
-@app.get("/")
-def root():
-    return {
-        "service": settings.PROJECT_NAME,
-        "status": "online",
-        "docs_url": "/docs",
-        "api_prefix": settings.API_PREFIX
-    }
+# One-link deployment: when the built web app is present (the Docker image copies frontend/dist to
+# backend/static), the same server serves it, so the app and its API share one address.
+STATIC_DIR = os.environ.get("FRONTEND_DIST") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static")
+
+if os.path.isfile(os.path.join(STATIC_DIR, "index.html")):
+    from fastapi.responses import FileResponse
+    from fastapi.staticfiles import StaticFiles
+
+    app.mount("/assets", StaticFiles(directory=os.path.join(STATIC_DIR, "assets")), name="assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def web_app(full_path: str):
+        if full_path.startswith(settings.API_PREFIX.strip("/") + "/") or full_path in ("docs", "openapi.json", "redoc"):
+            return JSONResponse({"detail": "Not Found"}, status_code=404)
+        candidate = os.path.realpath(os.path.join(STATIC_DIR, full_path))
+        if full_path and candidate.startswith(os.path.realpath(STATIC_DIR) + os.sep) and os.path.isfile(candidate):
+            return FileResponse(candidate)
+        return FileResponse(os.path.join(STATIC_DIR, "index.html"))  # client-side routes
+else:
+    @app.get("/")
+    def root():
+        return {
+            "service": settings.PROJECT_NAME,
+            "status": "online",
+            "docs_url": "/docs",
+            "api_prefix": settings.API_PREFIX
+        }
 
 
 if __name__ == "__main__":

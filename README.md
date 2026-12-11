@@ -28,6 +28,15 @@
 6. Every agent step, LLM call and human action goes into a **SHA-256 hash chain**. The share of AI vs human steps
    is measured from that chain, not claimed.
 
+## Deploy (one link)
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/hemashreems-1126/SuSheVa)
+
+One Docker service (`Dockerfile` at the repo root) builds the React app and serves it from the FastAPI backend, so
+the app and its API share one address. On Render: click the button, paste your Groq key into `LLM_API_KEY`, and
+click **Apply**. The free plan sleeps after 15 minutes without visitors; the first visit after that takes about a
+minute while it wakes up and recreates the demo data.
+
 ## The problem
 
 Indian banks, payment aggregators, NBFCs and fintechs must investigate suspicious activity and file
