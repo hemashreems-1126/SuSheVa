@@ -164,7 +164,9 @@ class AutoInvestigator:
         self.state["current"].append(alert_id)
         t0 = time.time()
         try:
-            execute_investigation_case(f"CASE_{uuid.uuid4().hex[:8].upper()}", alert_id, planner)
+            case_id = f"CASE_{uuid.uuid4().hex[:8].upper()}"
+            execute_investigation_case(case_id, alert_id, planner)
+            self._brief(case_id)
             self.state["investigated"] += 1
             logger.info("AI investigated %s in %.1fs (%s planner)", alert_id, time.time() - t0, planner)
             return True
@@ -176,6 +178,20 @@ class AutoInvestigator:
         finally:
             if alert_id in self.state["current"]:
                 self.state["current"].remove(alert_id)
+
+    @staticmethod
+    def _brief(case_id: str) -> None:
+        """Write the analyst briefing straight away, so the case is ready to review when opened."""
+        from app.services.case_ai import build_briefing
+        db = SessionLocal()
+        try:
+            case = db.query(InvestigationCase).filter(InvestigationCase.case_id == case_id).first()
+            if case:
+                build_briefing(db, case)
+        except Exception as exc:
+            logger.warning("Briefing for %s failed: %s", case_id, exc)
+        finally:
+            db.close()
 
     def status(self) -> Dict[str, Any]:
         return {**self.state, "current": list(self.state["current"]), "queue": self.queue_size(),

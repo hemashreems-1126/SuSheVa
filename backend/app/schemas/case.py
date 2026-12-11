@@ -94,6 +94,10 @@ class InvestigationCaseSummaryResponse(BaseModel):
     decision_rationale: Optional[str]
     created_at: datetime.datetime
     completed_at: Optional[datetime.datetime]
+    # AI-first review fields
+    file_by: Optional[datetime.date] = None
+    ai_briefing: Optional[Dict[str, Any]] = None
+    reviewed: bool = False
 
     model_config = ConfigDict(from_attributes=True)
 

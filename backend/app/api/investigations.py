@@ -165,3 +165,24 @@ def submit_investigator_feedback(
     db.commit()
     db.refresh(feedback_obj)
     return feedback_obj
+
+
+# ---------------------------------------------------------------- AI-first review helpers
+@router.get("/{case_id}/briefing")
+def get_case_briefing(case_id: str, refresh: bool = False, db: Session = Depends(get_db)):
+    """Plain-English AI briefing built only from fact-checked claims (generated once, then cached)."""
+    from app.services.case_ai import build_briefing
+    case_obj = db.query(InvestigationCase).filter(InvestigationCase.case_id == case_id).first()
+    if not case_obj:
+        raise HTTPException(status_code=404, detail="Investigation case not found")
+    return build_briefing(db, case_obj, force=refresh)
+
+
+@router.get("/{case_id}/disagree-suggestions")
+def get_disagree_suggestions(case_id: str, db: Session = Depends(get_db)):
+    """Likely reasons to disagree, so the analyst can pick one instead of typing from scratch."""
+    from app.services.case_ai import disagree_suggestions
+    case_obj = db.query(InvestigationCase).filter(InvestigationCase.case_id == case_id).first()
+    if not case_obj:
+        raise HTTPException(status_code=404, detail="Investigation case not found")
+    return disagree_suggestions(case_obj)

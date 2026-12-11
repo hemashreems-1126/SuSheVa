@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.agents.auditing import GENESIS_HASH, entry_hash
 from app.config import settings
+from app.services.case_ai import extract_document
 from app.db.models import AuditLog, DigitalEvidence, EvidenceAccessLog, InvestigationCase
 from app.db.session import get_db
 from app.security import UserContext, assert_case_access, get_user_context, require_write_access
@@ -40,6 +41,7 @@ def _serialize(ev: DigitalEvidence) -> dict:
         "sha256_hash": ev.sha256_hash,
         "description": ev.description,
         "tags": ev.tags_json or [],
+        "ai_extraction": ev.ai_extraction_json,
         "uploaded_by": ev.uploaded_by,
         "created_at": ev.created_at.isoformat() if ev.created_at else None,
     }
@@ -100,6 +102,7 @@ async def upload_evidence(
         storage_path=stored_path,
         description=description.strip() or None,
         tags_json=tag_list,
+        ai_extraction_json=extract_document(data, file.content_type or "", safe_name),
         uploaded_by=user.user_id,
     )
     db.add(ev)

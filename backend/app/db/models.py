@@ -176,6 +176,23 @@ class InvestigationCase(Base):
     audit_logs = relationship("AuditLog", back_populates="case", cascade="all, delete-orphan")
     feedback = relationship("InvestigatorFeedback", back_populates="case", cascade="all, delete-orphan")
 
+    # ---- AI-first review helpers (computed, not stored)
+    @property
+    def file_by(self):
+        """STR due date (7 working days after the AI concluded), only for recommended filings."""
+        if self.filing_decision != "FILE_STR":
+            return None
+        from app.services.automation import file_by_date
+        return file_by_date(self.completed_at)
+
+    @property
+    def ai_briefing(self):
+        return (self.sar_narrative_json or {}).get("ai_briefing")
+
+    @property
+    def reviewed(self) -> bool:
+        return bool(self.feedback)
+
 
 class EvidenceItem(Base):
     __tablename__ = "evidence_items"
@@ -298,6 +315,8 @@ class DigitalEvidence(Base):
     storage_path = Column(String(512), nullable=False)
     description = Column(Text, nullable=True)
     tags_json = Column(JSON, nullable=True)
+    # Fields the AI read from the document (labelled "from customer document", never "verified").
+    ai_extraction_json = Column(JSON, nullable=True)
     uploaded_by = Column(String(128), default="analyst")
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
 

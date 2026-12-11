@@ -5,6 +5,7 @@ Strictly tool-backed: every numerical claim, account, and transaction ID is retr
 from validated SQL and graph analytical tools—never invented by a language model.
 Respects case-level authorization and persists scoped conversation history.
 """
+import json
 import re
 from collections import defaultdict
 from decimal import Decimal
@@ -20,6 +21,7 @@ from app.services.fund_flow import reconstruct_fund_flow
 from app.services.money import ZERO, fmt_money, to_decimal
 from app.services.network_discovery import detect_circular_flows
 from app.services.risk_engine import score_account_risk
+from app.services.llm_client import LLMUnavailable, llm_client
 
 
 _ACCT_RE = re.compile(r"\b(?:ACC|SB|IBM)_[A-Z0-9_]+\b", re.IGNORECASE)
@@ -57,7 +59,150 @@ def answer_investigation_question(
     case_id: Optional[str] = None,
     session_id: str = "default",
 ) -> Dict[str, Any]:
-    """Execute grounded analytical tools to answer an investigator's natural-language query."""
+    """AI copilot: an LLM decides which analysis tools to run and answers from their results only.
+    Falls back to the rule-based answer when no LLM is available or the answer isn't grounded."""
+    q_clean = (question or "").strip()
+    if not q_clean:
+        raise ValueError("Question cannot be empty.")
+    ctx = _resolve_case_context(db, case_id, user)
+    try:
+        result = _llm_copilot_answer(db, q_clean, user, ctx)
+    except (LLMUnavailable, _Ungrounded) as exc:
+        result = _rule_based_answer(db, q_clean, user, case_id, session_id)
+        result["generated_by"] = "rules"
+        if isinstance(exc, _Ungrounded):
+            result["uncertainty_notes"] = [str(exc)] + result["uncertainty_notes"]
+        return result
+    _persist_turn(db, case_id, session_id, user, q_clean, result)
+    return {"case_id": case_id, "session_id": session_id, "question": q_clean, **result}
+
+
+# ------------------------------------------------------------------------------ LLM copilot
+class _Ungrounded(Exception):
+    pass
+
+
+_NUM_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
+
+COPILOT_TOOLS = [
+    {"type": "function", "function": {"name": "case_overview", "description": "Recommendation, risk, red flags and the fact-checked claims of the open case.", "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {"name": "list_transactions", "description": "Transactions of an account, largest first.", "parameters": {"type": "object", "properties": {
+        "account_id": {"type": "string"}, "min_amount": {"type": "number", "description": "INR, default 0"},
+        "direction": {"type": "string", "enum": ["in", "out", "both"]}, "limit": {"type": "integer", "maximum": 25}}, "required": ["account_id"]}}},
+    {"type": "function", "function": {"name": "trace_fund_flow", "description": "Follow money forward from an account or a transaction across up to 4 hops (amount-conserving).", "parameters": {"type": "object", "properties": {
+        "account_id": {"type": "string"}, "txn_id": {"type": "string"}}}}},
+    {"type": "function", "function": {"name": "find_circular_flows", "description": "Time-ordered loops where money returns to where it started (72h window).", "parameters": {"type": "object", "properties": {"account_id": {"type": "string"}}}}},
+    {"type": "function", "function": {"name": "accounts_in_multiple_cases", "description": "Accounts that appear in more than one investigation case.", "parameters": {"type": "object", "properties": {"account_id": {"type": "string"}}}}},
+    {"type": "function", "function": {"name": "explain_account_risk", "description": "Account risk score with the indicators that triggered it.", "parameters": {"type": "object", "properties": {"account_id": {"type": "string"}}, "required": ["account_id"]}}},
+]
+
+
+def _run_copilot_tool(db: Session, user: UserContext, ctx: Dict[str, Any], name: str, args: Dict[str, Any]) -> Any:
+    acct = args.get("account_id") or ctx.get("subject_account")
+    if name == "case_overview":
+        case_obj = ctx.get("case")
+        if not case_obj:
+            return {"error": "No case is open. Ask about an account instead."}
+        nar = case_obj.sar_narrative_json or {}
+        return {"case_id": case_obj.case_id, "subject": case_obj.subject_name, "subject_account": ctx.get("subject_account"),
+                "recommendation": case_obj.filing_decision, "tier": case_obj.filing_tier,
+                "risk_score": case_obj.final_risk_score, "risk_band": case_obj.final_risk_band,
+                "red_flags": [g.get("description") for g in nar.get("grounds_of_suspicion") or []],
+                "verified_facts": [c.get("text") for c in nar.get("claims") or [] if c.get("status") == "VERIFIED"]}
+    if name == "list_transactions":
+        if not acct:
+            return {"error": "account_id is required"}
+        q = db.query(Transaction)
+        direction = args.get("direction") or "both"
+        if direction == "in":
+            q = q.filter(Transaction.receiver_account_id == acct)
+        elif direction == "out":
+            q = q.filter(Transaction.sender_account_id == acct)
+        else:
+            q = q.filter(or_(Transaction.sender_account_id == acct, Transaction.receiver_account_id == acct))
+        if args.get("min_amount"):
+            q = q.filter(Transaction.amount >= float(args["min_amount"]))
+        rows = q.order_by(Transaction.amount.desc()).limit(min(int(args.get("limit") or 15), 25)).all()
+        return [{"txn_id": t.txn_id, "from": t.sender_account_id, "to": t.receiver_account_id,
+                 "amount_inr": fmt_money(to_decimal(t.amount)), "channel": t.txn_type,
+                 "time": t.timestamp.isoformat()} for t in rows]
+    if name == "trace_fund_flow":
+        flow = reconstruct_fund_flow(db, origin_txn_id=args.get("txn_id") or (None if args.get("account_id") else ctx.get("origin_txn_id")),
+                                     account_id=acct, max_hops=4)
+        return {"origin": flow["origin_transaction"], "summary": flow["summary"],
+                "top_destinations": flow["terminal_accounts"][:5], "intermediaries": flow["intermediary_accounts"][:8],
+                "first_hops": flow["chronological_flow"][:10],
+                "note": "Attributed amounts are estimates when funds are mixed; they are not proof of ownership."}
+    if name == "find_circular_flows":
+        cyc = detect_circular_flows(db, account_id=args.get("account_id"), max_hops=4, window_hours=72, limit=5)
+        return {"total": cyc["total_cycles_detected"], "cycles": cyc["cycles"][:5]}
+    if name == "accounts_in_multiple_cases":
+        cc = analyze_cross_case_intelligence(db, user=user, account_query=args.get("account_id"), min_shared_cases=2)
+        return {"cases_scanned": cc["authorized_cases_scanned"], "recurring_accounts": cc["recurring_accounts"][:10],
+                "restricted_cases_excluded": cc["restricted_cases_excluded"]}
+    if name == "explain_account_risk":
+        if not acct:
+            return {"error": "account_id is required"}
+        r = score_account_risk(db, acct)
+        return {k: r[k] for k in ("account_id", "risk_score", "risk_category", "confidence", "explanation")} | {
+            "triggered_indicators": [i for i in r["indicators"] if i.get("triggered")][:8]}
+    return {"error": f"unknown tool {name}"}
+
+
+def _llm_copilot_answer(db: Session, question: str, user: UserContext, ctx: Dict[str, Any]) -> Dict[str, Any]:
+    case_obj = ctx.get("case")
+    context = ("Open case: " + (f"{case_obj.case_id}, subject account {ctx.get('subject_account')}" if case_obj
+                                 else "none (answer about the ledger or the account the user names)"))
+    out = llm_client.chat_with_tools(
+        agent="InvestigationCopilot",
+        system=("You are the investigation copilot inside an Indian bank's AML case tool. Answer the analyst's question "
+                "using ONLY the results of the tools you call. Call tools first; never guess. Quote amounts and IDs exactly "
+                "as the tools return them (INR). Be brief: 2-5 sentences or a short list. If the tools don't answer the "
+                "question, say so. Mention uncertainty when fund attribution is estimated."),
+        question=question, context=context, tools=COPILOT_TOOLS,
+        run_tool=lambda n, a: _run_copilot_tool(db, user, ctx, n, a),
+        names=[case_obj.subject_name] if case_obj and case_obj.subject_name else None,
+    )
+    evidence_text = json.dumps([c["result"] for c in out["tool_calls"]], default=str) + context
+    allowed = {n.replace(",", "") for n in _NUM_RE.findall(evidence_text)}
+    unsupported = [n for n in _NUM_RE.findall(out["answer"]) if len(n.replace(",", "")) > 1 and n.replace(",", "") not in allowed]
+    if not out["tool_calls"] or unsupported:
+        raise _Ungrounded("The AI's answer was not fully backed by tool results, so the rule-based answer is shown."
+                          + (f" (unsupported: {', '.join(unsupported[:3])})" if unsupported else ""))
+    txns = list(dict.fromkeys(_TXN_RE.findall(evidence_text)))
+    cited_txns = [t for t in txns if t in out["answer"]] or txns[:10]
+    accounts = list(dict.fromkeys(a for a in _ACCT_RE.findall(evidence_text) if a in out["answer"]))[:15]
+    notes = ["Answer written by the AI copilot from the tool results listed; check key figures before relying on them."]
+    if "trace_fund_flow" in [c["tool"] for c in out["tool_calls"]]:
+        notes.append("Fund-flow attributions are estimates where money was mixed; they are not proof of ownership.")
+    return {
+        "answer": out["answer"],
+        "tools_executed": [f"{c['tool']}({', '.join(f'{k}={v}' for k, v in c['arguments'].items())})" for c in out["tool_calls"]],
+        "supporting_txn_ids": cited_txns[:25],
+        "supporting_accounts": accounts,
+        "uncertainty_notes": notes,
+        "structured_data": {"tool_results": [{"tool": c["tool"], "result": c["result"]} for c in out["tool_calls"]]},
+        "generated_by": f"llm:{llm_client.label}",
+    }
+
+
+def _persist_turn(db: Session, case_id, session_id, user, question, result) -> None:
+    db.add(AssistantMessage(case_id=case_id, session_id=session_id, actor=user.user_id, role="user", content=question))
+    db.add(AssistantMessage(case_id=case_id, session_id=session_id, actor="SentinelGraph Copilot", role="assistant",
+                            content=result["answer"], tools_used_json=result["tools_executed"],
+                            citations_json={"txn_ids": result["supporting_txn_ids"], "accounts": result["supporting_accounts"],
+                                            "uncertainty_notes": result["uncertainty_notes"]}))
+    db.commit()
+
+
+def _rule_based_answer(
+    db: Session,
+    question: str,
+    user: UserContext,
+    case_id: Optional[str] = None,
+    session_id: str = "default",
+) -> Dict[str, Any]:
+    """Original keyword-routed answer (used when no LLM is available)."""
     q_clean = question.strip()
     if not q_clean:
         raise ValueError("Question cannot be empty.")
